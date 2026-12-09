@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+
+# 明確允許 PayPal 與一般審核、搜尋爬蟲存取公開商品頁
+User-agent: PayPal
+Allow: /
+
+# 不要把建置產物或設定檔當成可索引內容
+Disallow: /.git/
+Disallow: /.env

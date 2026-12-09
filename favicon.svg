@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="穿戴甲選品店">
+  <rect width="64" height="64" rx="14" fill="#fbf8f5"/>
+  <path d="M22 44c0-10 4-22 10-22s10 12 10 22c0 4-3 7-10 7s-10-3-10-7z" fill="#e9d5cc" stroke="#b0766a" stroke-width="2.2"/>
+  <path d="M27 30c1.6-3 4-5 5-5" stroke="#b0766a" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <circle cx="32" cy="20" r="2.4" fill="#b0766a"/>
+</svg>
