@@ -5,7 +5,7 @@
    所以 shop.saas.cab 與 order.saas.cab 不同網域也能帶入。 */
 (function () {
   const KEY = 'nail_shop_cart_v1';
-  const MAX_QTY = 20;
+  const MAX_QTY = 99;
 
   const cleanSku = (sku) => String(sku || '').trim().toUpperCase();
   const cleanSize = (size) => String(size || '').trim().slice(0, 30);
