@@ -1,13 +1,16 @@
 /* 獨立站購物車（純 localStorage，不用登入）。
-   只存 SKU 與數量；價格、名稱、圖片都由購物車頁用當次建置的商品資料重新對照，
-   避免舊價格留在瀏覽器裡。送出到超商登記頁時用 ?items=SKU:數量,SKU:數量 帶過去，
+   只存 SKU、尺寸與數量；價格、名稱、圖片都由購物車頁用當次建置的商品資料重新對照，
+   避免舊價格留在瀏覽器裡。送出到超商登記頁時用
+   ?items=SKU|尺寸|數量,SKU|尺寸|數量 帶過去，
    所以 shop.saas.cab 與 order.saas.cab 不同網域也能帶入。 */
 (function () {
   const KEY = 'nail_shop_cart_v1';
   const MAX_QTY = 20;
 
   const cleanSku = (sku) => String(sku || '').trim().toUpperCase();
+  const cleanSize = (size) => String(size || '').trim().slice(0, 30);
   const cleanQty = (qty) => Math.max(1, Math.min(MAX_QTY, Math.round(Number(qty) || 1)));
+  const keyOf = (item) => `${cleanSku(item.sku)}|${cleanSize(item.size)}`;
 
   function read() {
     try {
@@ -17,10 +20,15 @@
       for (const item of raw) {
         const sku = cleanSku(item?.sku);
         if (!sku) continue;
+        const size = cleanSize(item?.size);
+        const key = `${sku}|${size}`;
         const qty = cleanQty(item?.qty);
-        merged.set(sku, Math.min(MAX_QTY, (merged.get(sku) || 0) + qty));
+        merged.set(key, Math.min(MAX_QTY, (merged.get(key) || 0) + qty));
       }
-      return [...merged.entries()].map(([sku, qty]) => ({ sku, qty }));
+      return [...merged.entries()].map(([key, qty]) => {
+        const [sku, ...rest] = key.split('|');
+        return { sku, size: rest.join('|'), qty };
+      });
     } catch {
       return [];
     }
@@ -34,32 +42,35 @@
     document.dispatchEvent(new CustomEvent('nailcart:change'));
   }
 
-  function add(sku, qty = 1) {
+  function add(sku, qty = 1, size = '') {
     const key = cleanSku(sku);
     if (!key) return;
+    const clean = cleanSize(size);
     const items = read();
-    const found = items.find((i) => i.sku === key);
+    const found = items.find((i) => i.sku === key && i.size === clean);
     if (found) found.qty = Math.min(MAX_QTY, found.qty + cleanQty(qty));
-    else items.push({ sku: key, qty: cleanQty(qty) });
+    else items.push({ sku: key, size: clean, qty: cleanQty(qty) });
     write(items);
   }
 
-  function setQty(sku, qty) {
+  function setQty(sku, qty, size = '') {
     const key = cleanSku(sku);
+    const clean = cleanSize(size);
     const items = read();
-    const item = items.find((i) => i.sku === key);
+    const item = items.find((i) => i.sku === key && i.size === clean);
     if (!item) return;
     if (Number(qty) <= 0) {
-      write(items.filter((i) => i.sku !== key));
+      write(items.filter((i) => !(i.sku === key && i.size === clean)));
       return;
     }
     item.qty = cleanQty(qty);
     write(items);
   }
 
-  function remove(sku) {
+  function remove(sku, size = '') {
     const key = cleanSku(sku);
-    write(read().filter((i) => i.sku !== key));
+    const clean = cleanSize(size);
+    write(read().filter((i) => !(i.sku === key && i.size === clean)));
   }
 
   function clear() {
@@ -78,11 +89,30 @@
     });
   }
 
-  // 任何頁面的「加入購物車」按鈕都走這一個事件
+  // 任何頁面的「加入購物車」按鈕都走這一個事件；有尺寸的商品要先選尺寸
   document.addEventListener('click', (event) => {
     const btn = event.target && event.target.closest ? event.target.closest('[data-add-to-cart]') : null;
     if (!btn) return;
-    add(btn.dataset.addToCart, Number(btn.dataset.qty || 1));
+    const sku = cleanSku(btn.dataset.addToCart);
+    const group = String(btn.dataset.sizeGroup || '');
+    let size = cleanSize(btn.dataset.size);
+    if (group) {
+      const picker = document.querySelector(`[data-size-picker][data-size-group="${group}"]`);
+      const selected = picker?.querySelector('[data-size-option][aria-checked="true"]');
+      if (!selected) {
+        const hint = picker?.querySelector('[data-size-hint]');
+        if (hint) {
+          hint.textContent = '請先選擇尺寸再加入購物車';
+          hint.classList.add('size-picker__hint--warn');
+          picker.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
+      size = cleanSize(selected.dataset.sizeOption);
+      const hint = picker.querySelector('[data-size-hint]');
+      if (hint) hint.classList.remove('size-picker__hint--warn');
+    }
+    add(sku, Number(btn.dataset.qty || 1), size);
     const oldText = btn.textContent;
     btn.textContent = '已加入購物車 ✓';
     btn.disabled = true;
