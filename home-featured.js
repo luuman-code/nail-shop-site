@@ -1,4 +1,5 @@
-/* 首頁「質感選款」：從全部可販售商品隨機挑 4 款，固定雙數；定期換一批，滑鼠／鍵盤停留時暫停。 */
+/* 首頁「質感選款」：從全部可販售商品隨機挑 4 款，固定雙數；定期換一批，滑鼠／鍵盤停留時暫停。
+   換批時先預載下一批圖片，再用交錯淡出／淡入與輕微上浮動畫，避免卡片突然跳換。 */
 (function () {
   const grid = document.getElementById('featuredGrid');
   const pool = document.getElementById('featuredPool');
@@ -10,9 +11,14 @@
   const COUNT = Math.min(4, cards.length);
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const ROTATE_MS = 15000;
+  const PRELOAD_LEAD_MS = 2000;
   let timer = 0;
+  let preloadTimer = 0;
   let hovered = false;
   let focused = false;
+  let queued = null;
+  let preloadPromise = Promise.resolve();
+  let swapping = false;
 
   const signature = (list) => list.map((card) => card.getAttribute('href') || '').join('|');
   const shuffle = (list) => {
@@ -31,28 +37,122 @@
     return chosen;
   };
 
+  const imageOf = (card) => card.querySelector('.product-card__media img');
+  const preload = (list) =>
+    Promise.all(
+      list.map((card) => {
+        const img = imageOf(card);
+        if (!img || (img.complete && img.naturalWidth > 0)) return Promise.resolve();
+        const src = img.getAttribute('src');
+        if (!src) return Promise.resolve();
+        return new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            resolve();
+          };
+          const loader = new Image();
+          loader.onload = finish;
+          loader.onerror = finish;
+          loader.src = src;
+          window.setTimeout(finish, 1600);
+        });
+      }),
+    );
+
   let current = signature([...grid.querySelectorAll('.product-card')]);
   const render = (list) => {
     current = signature(list);
     grid.replaceChildren(...list.map((card) => card.cloneNode(true)));
   };
-  const rotate = () => {
-    if (document.hidden || hovered || focused) return;
-    render(pick(current));
+
+  const canAnimate = () => !reduceMotion.matches && typeof Element.prototype.animate === 'function';
+  const swap = async (list) => {
+    const oldCards = [...grid.querySelectorAll('.product-card')];
+    if (canAnimate() && oldCards.length) {
+      oldCards.forEach((card) => {
+        card.style.willChange = 'transform, opacity, filter';
+      });
+      const out = oldCards.map((card, i) =>
+        card.animate(
+          [
+            { opacity: 1, transform: 'translateY(0) scale(1)', filter: 'blur(0px)' },
+            { opacity: 0, transform: 'translateY(-8px) scale(0.985)', filter: 'blur(2px)' },
+          ],
+          {
+            duration: 240,
+            delay: i * 28,
+            easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+            fill: 'forwards',
+          },
+        ),
+      );
+      await Promise.all(out.map((animation) => animation.finished.catch(() => {})));
+    }
+    render(list);
+    if (canAnimate()) {
+      [...grid.querySelectorAll('.product-card')].forEach((card, i) => {
+        card.style.willChange = 'transform, opacity, filter';
+        const animation = card.animate(
+          [
+            { opacity: 0, transform: 'translateY(14px) scale(0.985)', filter: 'blur(3px)' },
+            { opacity: 1, transform: 'translateY(0) scale(1)', filter: 'blur(0px)' },
+          ],
+          {
+            duration: 560,
+            delay: i * 45,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'backwards',
+          },
+        );
+        animation.finished
+          .catch(() => {})
+          .finally(() => {
+            card.style.willChange = '';
+          });
+      });
+    }
   };
+
+  const rotate = async () => {
+    if (swapping || document.hidden || hovered || focused) return;
+    swapping = true;
+    try {
+      const list = queued || pick(current);
+      await preloadPromise.catch(() => {});
+      if (canAnimate()) await swap(list);
+      else render(list);
+    } finally {
+      queued = pick(current);
+      swapping = false;
+    }
+  };
+
   const stop = () => {
     if (timer) {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       timer = 0;
+    }
+    if (preloadTimer) {
+      window.clearTimeout(preloadTimer);
+      preloadTimer = 0;
     }
   };
   const schedule = () => {
     stop();
     if (reduceMotion.matches || cards.length <= COUNT) return;
-    timer = window.setInterval(rotate, ROTATE_MS);
+    preloadTimer = window.setTimeout(() => {
+      preloadPromise = preload(queued || pick(current));
+    }, Math.max(0, ROTATE_MS - PRELOAD_LEAD_MS));
+    timer = window.setTimeout(async () => {
+      await rotate();
+      schedule();
+    }, ROTATE_MS);
   };
 
   render(pick(current));
+  queued = pick(current);
   schedule();
 
   grid.addEventListener('mouseenter', () => {
