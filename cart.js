@@ -1,7 +1,7 @@
 /* 獨立站購物車（純 localStorage，不用登入）。
-   只存 SKU、尺寸與數量；價格、名稱、圖片都由購物車頁用當次建置的商品資料重新對照，
+   只存 SKU、尺寸、甲型與數量；價格、名稱、圖片都由購物車頁用當次建置的商品資料重新對照，
    避免舊價格留在瀏覽器裡。送出到超商登記頁時用
-   ?items=SKU|尺寸|數量,SKU|尺寸|數量 帶過去，
+   ?items=SKU|尺寸|數量|甲型,SKU|尺寸|數量|甲型 帶過去，
    所以 shop.saas.cab 與 order.saas.cab 不同網域也能帶入。 */
 (function () {
   const KEY = 'nail_shop_cart_v1';
@@ -9,8 +9,9 @@
 
   const cleanSku = (sku) => String(sku || '').trim().toUpperCase();
   const cleanSize = (size) => String(size || '').trim().slice(0, 30);
+  const cleanShape = (shape) => String(shape || '').trim().slice(0, 30);
   const cleanQty = (qty) => Math.max(1, Math.min(MAX_QTY, Math.round(Number(qty) || 1)));
-  const keyOf = (item) => `${cleanSku(item.sku)}|${cleanSize(item.size)}`;
+  const keyOf = (item) => `${cleanSku(item.sku)}|${cleanSize(item.size)}|${cleanShape(item.shape)}`;
 
   function read() {
     try {
@@ -21,13 +22,14 @@
         const sku = cleanSku(item?.sku);
         if (!sku) continue;
         const size = cleanSize(item?.size);
-        const key = `${sku}|${size}`;
+        const shape = cleanShape(item?.shape);
+        const key = `${sku}|${size}|${shape}`;
         const qty = cleanQty(item?.qty);
         merged.set(key, Math.min(MAX_QTY, (merged.get(key) || 0) + qty));
       }
       return [...merged.entries()].map(([key, qty]) => {
-        const [sku, ...rest] = key.split('|');
-        return { sku, size: rest.join('|'), qty };
+        const [sku, size = '', ...shapeParts] = key.split('|');
+        return { sku, size, shape: shapeParts.join('|'), qty };
       });
     } catch {
       return [];
@@ -42,35 +44,38 @@
     document.dispatchEvent(new CustomEvent('nailcart:change'));
   }
 
-  function add(sku, qty = 1, size = '') {
+  function add(sku, qty = 1, size = '', shape = '') {
     const key = cleanSku(sku);
     if (!key) return;
     const clean = cleanSize(size);
+    const cleanSh = cleanShape(shape);
     const items = read();
-    const found = items.find((i) => i.sku === key && i.size === clean);
+    const found = items.find((i) => i.sku === key && i.size === clean && i.shape === cleanSh);
     if (found) found.qty = Math.min(MAX_QTY, found.qty + cleanQty(qty));
-    else items.push({ sku: key, size: clean, qty: cleanQty(qty) });
+    else items.push({ sku: key, size: clean, shape: cleanSh, qty: cleanQty(qty) });
     write(items);
   }
 
-  function setQty(sku, qty, size = '') {
+  function setQty(sku, qty, size = '', shape = '') {
     const key = cleanSku(sku);
     const clean = cleanSize(size);
+    const cleanSh = cleanShape(shape);
     const items = read();
-    const item = items.find((i) => i.sku === key && i.size === clean);
+    const item = items.find((i) => i.sku === key && i.size === clean && i.shape === cleanSh);
     if (!item) return;
     if (Number(qty) <= 0) {
-      write(items.filter((i) => !(i.sku === key && i.size === clean)));
+      write(items.filter((i) => !(i.sku === key && i.size === clean && i.shape === cleanSh)));
       return;
     }
     item.qty = cleanQty(qty);
     write(items);
   }
 
-  function remove(sku, size = '') {
+  function remove(sku, size = '', shape = '') {
     const key = cleanSku(sku);
     const clean = cleanSize(size);
-    write(read().filter((i) => !(i.sku === key && i.size === clean)));
+    const cleanSh = cleanShape(shape);
+    write(read().filter((i) => !(i.sku === key && i.size === clean && i.shape === cleanSh)));
   }
 
   function clear() {
@@ -95,7 +100,9 @@
     if (!btn) return;
     const sku = cleanSku(btn.dataset.addToCart);
     const group = String(btn.dataset.sizeGroup || '');
+    const shapeGroup = String(btn.dataset.shapeGroup || '');
     let size = cleanSize(btn.dataset.size);
+    let shape = cleanShape(btn.dataset.shape);
     if (group) {
       const picker = document.querySelector(`[data-size-picker][data-size-group="${group}"]`);
       const selected = picker?.querySelector('[data-size-option][aria-checked="true"]');
@@ -112,7 +119,23 @@
       const hint = picker.querySelector('[data-size-hint]');
       if (hint) hint.classList.remove('size-picker__hint--warn');
     }
-    add(sku, Number(btn.dataset.qty || 1), size);
+    if (shapeGroup) {
+      const picker = document.querySelector(`[data-shape-picker][data-shape-group="${shapeGroup}"]`);
+      const selectedShape = picker?.querySelector('[data-shape-option][aria-checked="true"]');
+      if (!selectedShape) {
+        const hint = picker?.querySelector('[data-shape-hint]');
+        if (hint) {
+          hint.textContent = '請先選擇甲型再加入購物車';
+          hint.classList.add('size-picker__hint--warn');
+          picker.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
+      shape = cleanShape(selectedShape.dataset.shapeOption);
+      const hint = picker.querySelector('[data-shape-hint]');
+      if (hint) hint.classList.remove('size-picker__hint--warn');
+    }
+    add(sku, Number(btn.dataset.qty || 1), size, shape);
     const oldText = btn.textContent;
     btn.textContent = '已加入購物車 ✓';
     btn.disabled = true;

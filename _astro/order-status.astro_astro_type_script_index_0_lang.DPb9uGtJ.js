@@ -2,7 +2,7 @@
         <strong>${k(t.typeLabel||`售後`)}：${k(t.label||t.decisionLabel||`處理中`)}</strong>
         ${l.join(``)}
         ${s}
-      </div>`}function z(e){let t=(e.items||[]).map(e=>`${k(e.name)}${e.size?`（${k(e.size)}）`:``}×${k(e.qty)}`).join(`、`),n=(e.timeline||[]).map(e=>`<li>${k(e.label||e.status)}${e.remark?`<span class="os-remark">${k(e.remark)}</span>`:``}<time>${k(j(e.at))}</time></li>`).join(``);return`<section class="os-card-order">
+      </div>`}function z(e){let t=(e.items||[]).map(e=>`${k(e.name)}${e.size?`（尺寸 ${k(e.size)}）`:``}${e.shape?`（甲型 ${k(e.shape)}）`:``}×${k(e.qty)}`).join(`、`),n=(e.timeline||[]).map(e=>`<li>${k(e.label||e.status)}${e.remark?`<span class="os-remark">${k(e.remark)}</span>`:``}<time>${k(j(e.at))}</time></li>`).join(``);return`<section class="os-card-order">
         <div class="os-head">
           <span class="os-no">${k(e.intakeNo)}</span>
           <span class="os-badge os-badge--${M(e.status)}">${k(e.statusLabel||e.status)}</span>
