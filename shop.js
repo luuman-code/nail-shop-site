@@ -607,6 +607,14 @@
     });
   }
 
+  function paintLayerSelectedCounts() {
+    document.querySelectorAll('[data-layer-selected-count]').forEach((node) => {
+      const layer = node.dataset.layerSelectedCount === 'secondary' ? 'secondary' : 'primary';
+      const count = layer === 'primary' ? effectivePrimaryTags().size : effectiveSecondaryTags().size;
+      node.textContent = String(count);
+    });
+  }
+
   function renderSelectedTags() {
     const box = document.getElementById('shopSelected');
     if (!box) return;
@@ -757,6 +765,7 @@
     const clear = document.getElementById('shopClear');
     if (clear) clear.hidden = !hasActiveFilters();
     paintTagButtons();
+    paintLayerSelectedCounts();
     paintTagCounts(filtered);
     renderSelectedTags();
     renderPager(filtered.length, totalPages);
@@ -868,25 +877,69 @@
       track('tag_filter_clear', { layer });
     });
   });
-  const tagSearch = document.getElementById('shopTagSearch');
-  const tagEmpty = document.getElementById('shopTagEmpty');
-  const filterTagPanel = () => {
-    const query = normalizeText(tagSearch?.value || '');
-    let anyVisible = false;
-    document.querySelectorAll('.shop-tag-group').forEach((group) => {
-      let visible = 0;
-      group.querySelectorAll('[data-tag]').forEach((btn) => {
-        const show = !query || normalizeText(btn.dataset.tag || '').includes(query);
-        btn.hidden = !show;
-        if (show) visible += 1;
+  document.querySelectorAll('[data-tag-search]').forEach((search) => {
+    const layer = search.closest('[data-tag-layer]');
+    const empty = layer?.querySelector('[data-tag-empty]');
+    const filter = () => {
+      const query = normalizeText(search.value || '');
+      let anyVisible = false;
+      layer?.querySelectorAll('.shop-tag-group').forEach((group) => {
+        let visible = 0;
+        group.querySelectorAll('[data-tag]').forEach((btn) => {
+          const show = !query || normalizeText(btn.dataset.tag || '').includes(query);
+          btn.hidden = !show;
+          if (show) visible += 1;
+        });
+        group.hidden = visible === 0;
+        if (visible) anyVisible = true;
       });
-      group.hidden = visible === 0;
-      if (visible) anyVisible = true;
-    });
-    if (tagEmpty) tagEmpty.hidden = !query || anyVisible;
+      if (empty) empty.hidden = !query || anyVisible;
+    };
+    search.addEventListener('input', filter);
+    filter();
+  });
+
+  const tagDialogs = [...document.querySelectorAll('[data-tag-dialog]')];
+  const closeTagDialog = (dialog) => {
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
+    if (!tagDialogs.some((item) => item.open)) document.documentElement.classList.remove('is-tag-dialog-open');
   };
-  tagSearch?.addEventListener('input', filterTagPanel);
-  if (tagSearch) filterTagPanel();
+  document.querySelectorAll('[data-open-layer]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const layer = btn.dataset.openLayer === 'secondary' ? 'secondary' : 'primary';
+      const dialog = document.querySelector(`[data-tag-dialog="${layer}"]`);
+      if (!dialog) return;
+      tagDialogs.forEach((other) => {
+        if (other !== dialog) closeTagDialog(other);
+      });
+      if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
+      document.documentElement.classList.add('is-tag-dialog-open');
+      const scroll = dialog.querySelector('[data-tag-scroll]');
+      if (scroll) scroll.scrollTop = 0;
+    });
+  });
+  document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+    btn.addEventListener('click', () => closeTagDialog(btn.closest('dialog')));
+  });
+  tagDialogs.forEach((dialog) => {
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) closeTagDialog(dialog);
+    });
+    dialog.addEventListener('close', () => {
+      if (!tagDialogs.some((item) => item.open)) {
+        document.documentElement.classList.remove('is-tag-dialog-open');
+      }
+    });
+  });
+  window.matchMedia?.('(max-width: 1024px)')?.addEventListener?.('change', (event) => {
+    if (!event.matches) tagDialogs.forEach(closeTagDialog);
+  });
 
   document.getElementById('shopClear')?.addEventListener('click', clearFilters);
   document.getElementById('shopEmptyClear')?.addEventListener('click', clearFilters);
