@@ -6,6 +6,7 @@
   const meta = document.querySelector('meta[name="mellow-api"]');
   const apiBase = String(window.MELLOW_API_BASE || meta?.content || 'https://order.saas.cab').replace(/\/+$/, '');
   const VISITOR_KEY = 'mellow_visitor_id_v1';
+  const COOKIE_MAX_AGE = 60 * 60 * 24 * 400;
   const SESSION_KEY = 'mellow_session_id_v1';
   const QUEUE_KEY = 'mellow_event_queue_v1';
   const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(location.hostname);
@@ -45,11 +46,31 @@
     }
   };
 
+  const readCookie = (name) => {
+    try {
+      const prefix = `${name}=`;
+      const hit = document.cookie.split('; ').find((row) => row.startsWith(prefix));
+      return hit ? decodeURIComponent(hit.slice(prefix.length)) : '';
+    } catch {
+      return '';
+    }
+  };
+  const writeCookie = (name, value) => {
+    try {
+      const secure = location.protocol === 'https:' ? '; Secure' : '';
+      const domain = location.hostname.endsWith('.saas.cab') || location.hostname === 'saas.cab' ? '; Domain=.saas.cab' : '';
+      document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=${COOKIE_MAX_AGE}; Path=/; SameSite=Lax${secure}${domain}`;
+    } catch {
+      /* Cookie 被封鎖時仍可用 localStorage */
+    }
+  };
+
+  const validVisitorId = (value) => /^[a-zA-Z0-9_-]{8,80}$/.test(String(value || ''));
   let visitorId = readStorage(localStorage, VISITOR_KEY);
-  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
-    visitorId = makeId('v');
-    writeStorage(localStorage, VISITOR_KEY, visitorId);
-  }
+  if (!validVisitorId(visitorId)) visitorId = readCookie(VISITOR_KEY);
+  if (!validVisitorId(visitorId)) visitorId = makeId('v');
+  writeStorage(localStorage, VISITOR_KEY, visitorId);
+  writeCookie(VISITOR_KEY, visitorId);
   let sessionId = readStorage(sessionStorage, SESSION_KEY);
   if (!/^[a-zA-Z0-9_-]{8,80}$/.test(sessionId)) {
     sessionId = makeId('s');

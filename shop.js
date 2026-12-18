@@ -9,6 +9,12 @@
   const total = items.length;
   const tagGroup = new Map();
   document.querySelectorAll('[data-tag][data-group]').forEach((btn) => tagGroup.set(btn.dataset.tag, btn.dataset.group));
+  const primaryAvailable = new Set();
+  for (const item of items) {
+    for (const tag of String(item.dataset.primaryTags || '').split('|')) {
+      if (tag) primaryAvailable.add(tag);
+    }
+  }
 
   /* 搜尋解析：先把簡體、全形、標點與常見同義詞整理掉，再從句子裡抓標籤。
      例如「想找適合約會的粉色貓眼」→ 約會 ＋ 粉色（裸粉／粉紅／蜜桃）＋ 貓眼。
@@ -228,7 +234,7 @@
   const matchesQuery = (entry, clauses) => {
     if (!clauses) return true;
     return clauses.some((clause) => {
-      if (clause.concepts.some((tags) => !tags.some((tag) => entry.tags.has(tag)))) return false;
+      if (clause.concepts.some((tags) => !tags.some((tag) => entryHasTag(entry, tag)))) return false;
       if (clause.textTerms.some((term) => !entry.text.includes(term))) return false;
       if (clause.minPrice != null && entry.price < clause.minPrice) return false;
       if (clause.maxPrice != null && entry.price > clause.maxPrice) return false;
@@ -242,6 +248,7 @@
       {
         text: normalizeText(item.dataset.search),
         tags: new Set(String(item.dataset.tags || '').split('|').filter(Boolean)),
+        primaryTags: new Set(String(item.dataset.primaryTags || '').split('|').filter(Boolean)),
         price: Number(item.dataset.price || 0),
       },
     ]),
@@ -281,9 +288,18 @@
     price: '',
     sort: 'featured',
     tags: new Set(),
+    includeSecondaryColor: false,
     page: 1,
   };
   let lastResultCount = total;
+
+  function tagUsesPrimaryColor(tag) {
+    return (tagGroup.get(tag) || 'custom') === 'color' && !state.includeSecondaryColor && primaryAvailable.has(tag);
+  }
+
+  function entryHasTag(entry, tag) {
+    return tagUsesPrimaryColor(tag) ? entry.primaryTags.has(tag) : entry.tags.has(tag);
+  }
 
   function readUrl() {
     const params = new URLSearchParams(location.search);
@@ -293,12 +309,15 @@
     state.price = params.get('price') || '';
     state.sort = params.get('sort') || 'featured';
     state.tags = new Set(params.getAll('tag').flatMap((value) => value.split('|')).filter(Boolean));
+    state.includeSecondaryColor = params.get('secondary') === '1';
     state.page = Math.max(1, Number(params.get('page')) || 1);
     if (input.search) input.search.value = state.q;
     if (input.category) input.category.value = state.category;
     if (input.shape) input.shape.value = state.shape;
     if (input.price) input.price.value = state.price;
     if (input.sort) input.sort.value = state.sort;
+    const includeSecondary = document.getElementById('shopIncludeSecondary');
+    if (includeSecondary) includeSecondary.checked = state.includeSecondaryColor;
     if (document.getElementById('shopTagPanel')) {
       document.getElementById('shopTagPanel').open = state.tags.size > 0;
     }
@@ -312,6 +331,7 @@
     if (state.price) params.set('price', state.price);
     if (state.sort !== 'featured') params.set('sort', state.sort);
     for (const tag of state.tags) params.append('tag', tag);
+    if (state.includeSecondaryColor) params.set('secondary', '1');
     if (state.page > 1) params.set('page', String(state.page));
     // 保留行銷來源參數，讓 engagement.js 在商店頁重寫網址後仍讀得到。
     const incoming = new URLSearchParams(location.search);
@@ -336,7 +356,7 @@
     }
     if (state.q && !matchesQuery(searchIndex.get(item), queryFor(state.q))) return false;
     if (state.tags.size) {
-      const itemTags = new Set(String(item.dataset.tags || '').split('|').filter(Boolean));
+      const entry = searchIndex.get(item);
       const byGroup = new Map();
       for (const tag of state.tags) {
         const group = tagGroup.get(tag) || 'custom';
@@ -344,7 +364,7 @@
         byGroup.get(group).push(tag);
       }
       for (const tags of byGroup.values()) {
-        if (!tags.some((tag) => itemTags.has(tag))) return false;
+        if (!tags.some((tag) => entryHasTag(entry, tag))) return false;
       }
     }
     return true;
@@ -467,12 +487,15 @@
     state.price = '';
     state.sort = 'featured';
     state.tags = new Set();
+    state.includeSecondaryColor = false;
     state.page = 1;
     if (input.search) input.search.value = '';
     if (input.category) input.category.value = '';
     if (input.shape) input.shape.value = '';
     if (input.price) input.price.value = '';
     if (input.sort) input.sort.value = 'featured';
+    const includeSecondary = document.getElementById('shopIncludeSecondary');
+    if (includeSecondary) includeSecondary.checked = false;
     render();
     track('filter_clear', {});
   }
@@ -516,6 +539,15 @@
     state.page = 1;
     render();
     track('sort', { value: state.sort });
+  });
+  document.getElementById('shopIncludeSecondary')?.addEventListener('change', (event) => {
+    state.includeSecondaryColor = Boolean(event.target.checked);
+    state.page = 1;
+    render();
+    track('filter', {
+      dimension: 'tag_scope',
+      value: state.includeSecondaryColor ? 'include_secondary_colors' : 'primary_colors_only',
+    });
   });
   document.querySelectorAll('[data-tag], [data-quick-tag]').forEach((btn) => {
     btn.addEventListener('click', () => {
