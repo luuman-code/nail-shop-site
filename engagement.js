@@ -31,6 +31,46 @@
     return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
   };
 
+  /** 瀏覽器可取得的粗略裝置特徵（不是硬體序號）；只用於同 IP 下的重複訪客救援。 */
+  const getDeviceKey = async () => {
+    let high = '';
+    try {
+      const uaData = navigator.userAgentData;
+      if (uaData?.getHighEntropyValues) {
+        const d = await uaData.getHighEntropyValues(['platform', 'platformVersion', 'architecture', 'bitness', 'model']);
+        high = [d.platform, d.platformVersion, d.architecture, d.bitness, d.model].filter(Boolean).join('/');
+      }
+    } catch {
+      /* 部分瀏覽器不支援 userAgentData */
+    }
+    const parts = [
+      'mellow-device-v1',
+      navigator.platform || '',
+      high,
+      `${screen.width}x${screen.height}x${screen.colorDepth}x${screen.pixelDepth || ''}x${window.devicePixelRatio || 1}`,
+      Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+      navigator.hardwareConcurrency || '',
+      navigator.deviceMemory || '',
+      navigator.maxTouchPoints || '',
+      'ontouchstart' in window ? 'touch' : 'pointer',
+    ];
+    const text = parts.join('|');
+    try {
+      const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    } catch {
+      // HTTP／舊瀏覽器沒有 subtle crypto 時的簡單 fallback（只作輔助識別）
+      let h1 = 0xdeadbeef;
+      let h2 = 0x41c6ce57;
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ code, 2654435761);
+        h2 = Math.imul(h2 ^ code, 1597334677);
+      }
+      return `fb${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+    }
+  };
+
   const readStorage = (storage, key) => {
     try {
       return storage.getItem(key) || '';
@@ -87,11 +127,17 @@
 
   let flushTimer = 0;
   let flushing = false;
+  let identitySettled = true;
+  let identityReady = Promise.resolve();
 
   const persistQueue = () => writeStorage(sessionStorage, QUEUE_KEY, JSON.stringify(queue.slice(-60)));
 
   const flush = (keepalive = false) => {
     if (!enabled || flushing || !queue.length) return;
+    if (!identitySettled) {
+      identityReady.then(() => flush(keepalive));
+      return;
+    }
     flushing = true;
     const batch = queue.slice(0, 25);
     const done = () => {
@@ -211,23 +257,46 @@
   if (!enabled) return;
 
   /* ---------------------------------------------------------------- 頁面訪問 */
-  try {
-    fetch(`${apiBase}/api/public/visits`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
-      body: JSON.stringify({
-        visitorId,
-        sessionId,
-        path: location.pathname,
-        referrer: document.referrer,
-        language: navigator.language || '',
-        ...sourceParams,
-      }),
-      keepalive: true,
-    }).catch(() => {});
-  } catch {
-    /* 統計失敗不影響購物 */
-  }
+  identitySettled = false;
+  identityReady = (async () => {
+    let timer = 0;
+    try {
+      const deviceKey = await getDeviceKey();
+      const controller = new AbortController();
+      timer = window.setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(`${apiBase}/api/public/visits`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
+        body: JSON.stringify({
+          visitorId,
+          sessionId,
+          path: location.pathname,
+          referrer: document.referrer,
+          language: navigator.language || '',
+          deviceKey,
+          ...sourceParams,
+        }),
+        keepalive: true,
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (validVisitorId(data.visitorId) && data.visitorId !== visitorId) {
+          // 伺服器用同 IP + 同裝置特徵找回既有訪客：改回原本的匿名 ID。
+          visitorId = data.visitorId;
+          window.MellowEngagement.visitorId = visitorId;
+          writeStorage(localStorage, VISITOR_KEY, visitorId);
+          writeCookie(VISITOR_KEY, visitorId);
+        }
+      }
+    } catch {
+      /* 統計失敗不影響購物；沿用目前識別碼 */
+    } finally {
+      window.clearTimeout(timer);
+      identitySettled = true;
+    }
+  })();
+  window.MellowEngagement.ready = identityReady;
 
   /* ---------------------------------------------------------------- 商品頁與停留 */
   const productLink = document.getElementById('likeProduct');
