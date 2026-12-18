@@ -13,6 +13,17 @@
   const forceTrack =
     Boolean(window.MELLOW_FORCE_TRACK) || new URLSearchParams(location.search).has('mellow-track');
   const enabled = forceTrack || (!isLocal && !isPreview && /^https?:$/.test(location.protocol));
+  const pageParams = new URLSearchParams(location.search);
+  const sourceParams = {
+    utmSource: pageParams.get('utm_source') || '',
+    utmMedium: pageParams.get('utm_medium') || '',
+    utmCampaign: pageParams.get('utm_campaign') || '',
+    fbclid: pageParams.get('fbclid') || '',
+    gclid: pageParams.get('gclid') || '',
+    igshid: pageParams.get('igshid') || pageParams.get('igsh') || '',
+    msclkid: pageParams.get('msclkid') || '',
+    ttclid: pageParams.get('ttclid') || '',
+  };
 
   const makeId = (prefix = 'v') => {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID();
@@ -189,6 +200,7 @@
         path: location.pathname,
         referrer: document.referrer,
         language: navigator.language || '',
+        ...sourceParams,
       }),
       keepalive: true,
     }).catch(() => {});

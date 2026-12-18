@@ -313,6 +313,12 @@
     if (state.sort !== 'featured') params.set('sort', state.sort);
     for (const tag of state.tags) params.append('tag', tag);
     if (state.page > 1) params.set('page', String(state.page));
+    // 保留行銷來源參數，讓 engagement.js 在商店頁重寫網址後仍讀得到。
+    const incoming = new URLSearchParams(location.search);
+    for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'fbclid', 'gclid', 'igshid', 'igsh', 'msclkid', 'ttclid']) {
+      const value = incoming.get(key);
+      if (value) params.set(key, value);
+    }
     const query = params.toString();
     history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
   }
