@@ -266,6 +266,7 @@
       timer = window.setTimeout(() => controller.abort(), 5000);
       const res = await fetch(`${apiBase}/api/public/visits`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
         body: JSON.stringify({
           visitorId,
