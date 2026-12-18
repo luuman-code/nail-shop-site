@@ -2,6 +2,7 @@
 (function () {
   const grid = document.getElementById('shopGrid');
   if (!grid) return;
+  const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
 
   const PAGE_SIZE = 12;
   const items = [...grid.querySelectorAll('.shop-item')];
@@ -282,6 +283,7 @@
     tags: new Set(),
     page: 1,
   };
+  let lastResultCount = total;
 
   function readUrl() {
     const params = new URLSearchParams(location.search);
@@ -400,6 +402,7 @@
     const go = (page) => {
       state.page = page;
       render();
+      track('pagination', { value: page });
       document.getElementById('shopGrid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
     pager.append(
@@ -421,6 +424,7 @@
 
   function render() {
     const filtered = sortItems(items.filter(matches));
+    lastResultCount = filtered.length;
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     state.page = Math.min(Math.max(1, state.page), totalPages);
 
@@ -464,32 +468,48 @@
     if (input.price) input.price.value = '';
     if (input.sort) input.sort.value = 'featured';
     render();
+    track('filter_clear', {});
   }
+
+  let searchTimer = 0;
+  const trackSearch = () => {
+    window.clearTimeout(searchTimer);
+    const q = state.q.trim();
+    if (!q) return;
+    searchTimer = window.setTimeout(() => {
+      track('search', { query: q, results: lastResultCount });
+    }, 700);
+  };
 
   input.search?.addEventListener('input', () => {
     state.q = input.search.value;
     state.page = 1;
     render();
+    trackSearch();
   });
   input.category?.addEventListener('change', () => {
     state.category = input.category.value;
     state.page = 1;
     render();
+    track('filter', { dimension: 'category', value: state.category });
   });
   input.shape?.addEventListener('change', () => {
     state.shape = input.shape.value;
     state.page = 1;
     render();
+    track('filter', { dimension: 'shape', value: state.shape });
   });
   input.price?.addEventListener('change', () => {
     state.price = input.price.value;
     state.page = 1;
     render();
+    track('filter', { dimension: 'price', value: state.price });
   });
   input.sort?.addEventListener('change', () => {
     state.sort = input.sort.value;
     state.page = 1;
     render();
+    track('sort', { value: state.sort });
   });
   document.querySelectorAll('[data-tag], [data-quick-tag]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -499,6 +519,8 @@
       else state.tags.add(tag);
       state.page = 1;
       render();
+      const group = tagGroup.get(tag) || 'custom';
+      track('tag_filter', { tag, groupId: group, selected: state.tags.has(tag) });
     });
   });
   const tagSearch = document.getElementById('shopTagSearch');

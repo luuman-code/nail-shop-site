@@ -136,6 +136,12 @@
       if (hint) hint.classList.remove('size-picker__hint--warn');
     }
     add(sku, Number(btn.dataset.qty || 1), size, shape);
+    window.MellowEngagement?.track?.('add_to_cart', {
+      sku,
+      size,
+      shape,
+      qty: Number(btn.dataset.qty || 1),
+    });
     const oldText = btn.textContent;
     btn.textContent = '已加入購物車 ✓';
     btn.disabled = true;

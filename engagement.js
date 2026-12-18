@@ -1,43 +1,191 @@
-/* 商店網站共用：匿名訪客識別、訪問紀錄與公開 API 位址。
-   同一個瀏覽器只會產生一個 visitorId；每次頁面載入仍會送一次訪問時間。
-   本機、預覽站不計入正式流量，避免測試或後台預覽污染統計。 */
+/* 商店網站共用：匿名訪客識別、訪問紀錄與行為事件追蹤。
+   同一個瀏覽器只會產生一個 visitorId；每個分頁用 sessionId 分出這次造訪。
+   本機、預覽站不計入正式流量；只有測試時明確加上 ?mellow-track=1 才會送出。
+   事件只送匿名識別碼與操作內容，不送姓名、電話或地址。 */
 (function () {
   const meta = document.querySelector('meta[name="mellow-api"]');
-  const apiBase = String(meta?.content || 'https://order.saas.cab').replace(/\/+$/, '');
-  const STORAGE_KEY = 'mellow_visitor_id_v1';
+  const apiBase = String(window.MELLOW_API_BASE || meta?.content || 'https://order.saas.cab').replace(/\/+$/, '');
+  const VISITOR_KEY = 'mellow_visitor_id_v1';
+  const SESSION_KEY = 'mellow_session_id_v1';
+  const QUEUE_KEY = 'mellow_event_queue_v1';
   const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(location.hostname);
   const isPreview = location.pathname.startsWith('/preview');
-  const enabled = !isLocal && !isPreview && /^https?:$/.test(location.protocol);
+  const forceTrack =
+    Boolean(window.MELLOW_FORCE_TRACK) || new URLSearchParams(location.search).has('mellow-track');
+  const enabled = forceTrack || (!isLocal && !isPreview && /^https?:$/.test(location.protocol));
 
-  const makeId = () => {
+  const makeId = (prefix = 'v') => {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID();
-    return `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
   };
 
-  let visitorId = '';
-  try {
-    visitorId = localStorage.getItem(STORAGE_KEY) || '';
-  } catch {
-    visitorId = '';
-  }
-  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
-    visitorId = makeId();
+  const readStorage = (storage, key) => {
     try {
-      localStorage.setItem(STORAGE_KEY, visitorId);
+      return storage.getItem(key) || '';
     } catch {
-      /* 無痕模式或停用 storage：這次仍可用，但重新整理後會是新訪客 */
+      return '';
     }
+  };
+  const writeStorage = (storage, key, value) => {
+    try {
+      storage.setItem(key, value);
+    } catch {
+      /* 無痕模式或停用 storage：這次仍可用，但重新整理後可能重新產生識別碼 */
+    }
+  };
+
+  let visitorId = readStorage(localStorage, VISITOR_KEY);
+  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+    visitorId = makeId('v');
+    writeStorage(localStorage, VISITOR_KEY, visitorId);
+  }
+  let sessionId = readStorage(sessionStorage, SESSION_KEY);
+  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(sessionId)) {
+    sessionId = makeId('s');
+    writeStorage(sessionStorage, SESSION_KEY, sessionId);
   }
 
-  window.MellowEngagement = { apiBase, visitorId, enabled, isPreview };
+  let queue = [];
+  try {
+    const pending = JSON.parse(readStorage(sessionStorage, QUEUE_KEY) || '[]');
+    if (Array.isArray(pending)) queue = pending.filter((e) => e && typeof e.type === 'string').slice(-60);
+  } catch {
+    queue = [];
+  }
+
+  let flushTimer = 0;
+  let flushing = false;
+
+  const persistQueue = () => writeStorage(sessionStorage, QUEUE_KEY, JSON.stringify(queue.slice(-60)));
+
+  const flush = (keepalive = false) => {
+    if (!enabled || flushing || !queue.length) return;
+    flushing = true;
+    const batch = queue.slice(0, 25);
+    const done = () => {
+      flushing = false;
+    };
+    try {
+      fetch(`${apiBase}/api/public/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
+        body: JSON.stringify({ visitorId, sessionId, events: batch }),
+        keepalive,
+      })
+        .then((res) => {
+          if (!res.ok) return;
+          queue = queue.filter((event) => !batch.includes(event));
+          persistQueue();
+        })
+        .catch(() => {})
+        .finally(done);
+    } catch {
+      done();
+    }
+  };
+
+  const scheduleFlush = (delay = 900) => {
+    if (!enabled || flushTimer) return;
+    flushTimer = window.setTimeout(() => {
+      flushTimer = 0;
+      flush();
+      if (queue.length) scheduleFlush(1500);
+    }, delay);
+  };
+
+  const track = (type, details = {}) => {
+    if (!enabled || !type) return;
+    const { sku = '', ...meta } = details || {};
+    queue.push({
+      eid: makeId('e'),
+      type: String(type),
+      ts: Date.now(),
+      path: location.pathname,
+      sku: String(sku || ''),
+      meta,
+    });
+    if (queue.length > 60) queue = queue.slice(-60);
+    persistQueue();
+    scheduleFlush();
+  };
+
+  window.MellowEngagement = { apiBase, visitorId, sessionId, enabled, isPreview, track, flush };
+
+  /* ---------------------------------------------------------------- 維護公告 */
+  let maintenanceGate = null;
+  const applySiteStatus = (status) => {
+    if (!status?.maintenance) {
+      if (maintenanceGate) {
+        maintenanceGate.remove();
+        maintenanceGate = null;
+        document.documentElement.classList.remove('is-maintenance-open');
+      }
+      return;
+    }
+    if (!maintenanceGate) {
+      const gate = document.createElement('div');
+      gate.className = 'maintenance-gate';
+      gate.setAttribute('role', 'alertdialog');
+      gate.setAttribute('aria-modal', 'true');
+      gate.setAttribute('aria-labelledby', 'maintenanceGateTitle');
+      const card = document.createElement('div');
+      card.className = 'maintenance-gate__card';
+      const badge = document.createElement('span');
+      badge.className = 'maintenance-gate__badge';
+      badge.textContent = '網站維護公告';
+      const title = document.createElement('h2');
+      title.id = 'maintenanceGateTitle';
+      const message = document.createElement('p');
+      const note = document.createElement('p');
+      note.className = 'maintenance-gate__note';
+      note.textContent = '造成不便敬請見諒。此頁每 30 秒會自動檢查，網站恢復後就能繼續瀏覽。';
+      const refresh = document.createElement('button');
+      refresh.type = 'button';
+      refresh.className = 'btn btn--primary';
+      refresh.textContent = '重新整理';
+      refresh.addEventListener('click', () => location.reload());
+      card.append(badge, title, message, note, refresh);
+      gate.append(card);
+      document.body.append(gate);
+      maintenanceGate = gate;
+      document.documentElement.classList.add('is-maintenance-open');
+      window.setTimeout(() => refresh.focus({ preventScroll: true }), 60);
+    }
+    const title = maintenanceGate.querySelector('#maintenanceGateTitle');
+    const message = maintenanceGate.querySelector('p');
+    if (title) title.textContent = status.title || '網站維護中';
+    if (message) message.textContent = status.message || '我們正在維護網站，請稍後再回來。';
+  };
+  const checkSiteStatus = () => {
+    if (isPreview || (isLocal && !forceTrack) || !/^https?:$/.test(location.protocol)) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    fetch(`${apiBase}/api/public/site-status`, { cache: 'no-store', signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((status) => {
+        if (status && typeof status === 'object') applySiteStatus(status);
+      })
+      .catch(() => {
+        /* 連不到 API 時不顯示維護公告，避免把網路問題誤判成網站維護 */
+      })
+      .finally(() => window.clearTimeout(timer));
+  };
+  checkSiteStatus();
+  window.setInterval(checkSiteStatus, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkSiteStatus();
+  });
 
   if (!enabled) return;
+
+  /* ---------------------------------------------------------------- 頁面訪問 */
   try {
     fetch(`${apiBase}/api/public/visits`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
       body: JSON.stringify({
         visitorId,
+        sessionId,
         path: location.pathname,
         referrer: document.referrer,
         language: navigator.language || '',
@@ -47,4 +195,223 @@
   } catch {
     /* 統計失敗不影響購物 */
   }
+
+  /* ---------------------------------------------------------------- 商品頁與停留 */
+  const productLink = document.getElementById('likeProduct');
+  const pageSku = productLink?.dataset.sku || '';
+  const startedAt = performance.now();
+  let maxScroll = 0;
+  let dwellSegment = startedAt;
+
+  const measureScroll = () => {
+    const de = document.documentElement;
+    const max = de.scrollHeight - window.innerHeight;
+    if (max <= 0) {
+      maxScroll = Math.max(maxScroll, 100);
+      return;
+    }
+    maxScroll = Math.max(maxScroll, Math.round(Math.min(1, window.scrollY / max) * 100));
+  };
+  window.addEventListener('scroll', measureScroll, { passive: true });
+  measureScroll();
+
+  const sendDwell = () => {
+    const now = performance.now();
+    const seconds = Math.round(((now - dwellSegment) / 1000) * 10) / 10;
+    if (seconds < 1) return;
+    track('page_dwell', { sku: pageSku, seconds, scrollPct: maxScroll });
+    dwellSegment = now;
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      sendDwell();
+      flush(true);
+    } else {
+      dwellSegment = performance.now();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    sendDwell();
+    flush(true);
+  });
+
+  /* ---------------------------------------------------------------- 商品曝光 */
+  const seenImpressions = new Set();
+  const observed = new WeakSet();
+  let observer = null;
+  if ('IntersectionObserver' in window) {
+    observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target;
+          observer.unobserve(el);
+          const sku = el.dataset.sku || '';
+          const context = el.dataset.context || 'unknown';
+          if (!sku) continue;
+          const key = `${sku}|${context}`;
+          if (seenImpressions.has(key)) continue;
+          seenImpressions.add(key);
+          track('product_impression', { sku, context });
+        }
+      },
+      { rootMargin: '0px 0px -8% 0px', threshold: 0.35 },
+    );
+  }
+  let scanQueued = false;
+  const scanCards = () => {
+    scanQueued = false;
+    if (!observer) return;
+    document.querySelectorAll('[data-product-link]').forEach((el) => {
+      if (observed.has(el)) return;
+      observed.add(el);
+      observer.observe(el);
+    });
+  };
+  const queueScan = () => {
+    if (scanQueued) return;
+    scanQueued = true;
+    window.requestAnimationFrame(scanCards);
+  };
+  scanCards();
+  if ('MutationObserver' in window) {
+    new MutationObserver(queueScan).observe(document.body, { childList: true, subtree: true });
+  }
+
+  /* ---------------------------------------------------------------- 點擊事件 */
+  const appendIdentity = (link) => {
+    const href = link.getAttribute('href') || '';
+    if (!/^https:\/\/order\.saas\.cab\//i.test(href)) {
+      try {
+        if (!/^https:\/\/order\.saas\.cab\//i.test(new URL(href, location.href).href)) return;
+      } catch {
+        return;
+      }
+    }
+    try {
+      const url = new URL(link.href, location.href);
+      if (url.hostname !== 'order.saas.cab') return;
+      url.searchParams.set('vid', visitorId);
+      url.searchParams.set('sid', sessionId);
+      link.href = url.href;
+    } catch {
+      /* 不改網址也不影響原本的連結 */
+    }
+  };
+
+  const labelOf = (el) => {
+    const raw =
+      el.getAttribute('aria-label') ||
+      el.getAttribute('title') ||
+      el.querySelector?.('h3,strong')?.textContent ||
+      el.textContent ||
+      '';
+    return String(raw).trim().replace(/\s+/g, ' ').slice(0, 60);
+  };
+
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    const like = target.closest('#likeProduct');
+    if (like) {
+      track('like', {
+        sku: like.dataset.sku || pageSku,
+        liked: like.getAttribute('aria-pressed') === 'true',
+      });
+      return;
+    }
+
+    const share = target.closest('#shareProduct');
+    if (share) {
+      track('share', {
+        sku: pageSku || share.dataset.sku || '',
+        method: navigator.share ? 'native' : 'copy',
+      });
+      return;
+    }
+
+    const card = target.closest('[data-product-link]');
+    if (card) {
+      track('product_click', {
+        sku: card.dataset.sku || pageSku,
+        context: card.dataset.context || 'unknown',
+        href: card.getAttribute('href') || '',
+      });
+      return;
+    }
+
+    const size = target.closest('[data-size-option]');
+    if (size) {
+      const picker = size.closest('[data-size-picker]');
+      track('size_select', {
+        sku: picker?.dataset.sizeGroup || pageSku,
+        value: size.dataset.sizeOption || '',
+      });
+      return;
+    }
+
+    const shape = target.closest('[data-shape-option]');
+    if (shape) {
+      const picker = shape.closest('[data-shape-picker]');
+      track('shape_select', {
+        sku: picker?.dataset.shapeGroup || pageSku,
+        value: shape.dataset.shapeOption || '',
+      });
+      return;
+    }
+
+    const addToCart = target.closest('[data-add-to-cart]');
+    if (addToCart) {
+      /* 由 cart.js 在真的加入成功後送出，這裡不重複計數 */
+      return;
+    }
+
+    const storeEntry = target.closest('[data-order-entry="store-pickup"]');
+    if (storeEntry) {
+      if (storeEntry.getAttribute('aria-disabled') !== 'true') {
+        track('order_entry_click', {
+          sku: storeEntry.dataset.orderSku || pageSku,
+          method: 'store_pickup',
+        });
+        appendIdentity(storeEntry);
+      }
+      return;
+    }
+
+    const paypal = target.closest('[data-paypal-entry]');
+    if (paypal) {
+      if (paypal.dataset.paypalEntry !== 'disabled') {
+        track('order_entry_click', {
+          sku: paypal.dataset.orderSku || pageSku,
+          method: 'paypal',
+        });
+      }
+      return;
+    }
+
+    const checkout = target.closest('[data-cart-checkout], #checkoutLink');
+    if (checkout) {
+      if (checkout.getAttribute('aria-disabled') !== 'true') {
+        track('checkout_click', { method: 'store_pickup' });
+        appendIdentity(checkout);
+      }
+      return;
+    }
+
+    if (target.closest('[data-cart-action], #clearCart, #addItem')) return;
+
+    const actionable = target.closest('a[href], button, summary');
+    if (!actionable || actionable === target.closest('[data-product-link]')) return;
+    const href = actionable.getAttribute('href') || '';
+    if (href.startsWith('mailto:') || href.startsWith('tel:')) return;
+    track('ui_click', {
+      label: labelOf(actionable),
+      element: actionable.id || String(actionable.className || '').split(/\s+/)[0] || actionable.tagName.toLowerCase(),
+      href: href ? new URL(href, location.href).pathname : '',
+    });
+  });
+
+  /* 測試或跨頁導覽時，佇列裡如果有上次沒送出的，載入後先補送。 */
+  if (queue.length) scheduleFlush(300);
 })();
