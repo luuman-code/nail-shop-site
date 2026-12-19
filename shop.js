@@ -7,348 +7,6 @@
   const PAGE_SIZE = 12;
   const items = [...grid.querySelectorAll('.shop-item')];
   const total = items.length;
-  const tagGroup = new Map();
-  document.querySelectorAll('[data-tag][data-group]').forEach((btn) => tagGroup.set(btn.dataset.tag, btn.dataset.group));
-  const primaryAvailable = new Set();
-  const secondaryAvailable = new Set();
-  const primaryUsage = new Map();
-  const secondaryUsage = new Map();
-  for (const item of items) {
-    for (const tag of String(item.dataset.primaryTags || '').split('|')) {
-      if (!tag) continue;
-      primaryAvailable.add(tag);
-      primaryUsage.set(tag, (primaryUsage.get(tag) || 0) + 1);
-    }
-    for (const tag of String(item.dataset.secondaryTags || '').split('|')) {
-      if (!tag) continue;
-      secondaryAvailable.add(tag);
-      secondaryUsage.set(tag, (secondaryUsage.get(tag) || 0) + 1);
-    }
-  }
-
-  /* 搜尋解析：先把簡體、全形、標點與常見同義詞整理掉，再從句子裡抓標籤。
-     例如「想找適合約會的粉色貓眼」→ 約會 ＋ 粉色（裸粉／粉紅／蜜桃）＋ 貓眼。
-     標籤之間是 AND；同一個概念裡的同義色是 OR；句子中的「或」可拆成 OR 子句。 */
-  const S2T = new Map([
-    ['红', '紅'], ['蓝', '藍'], ['绿', '綠'], ['银', '銀'], ['猫', '貓'], ['钻', '鑽'], ['宝', '寶'],
-    ['贝', '貝'], ['壳', '殼'], ['气', '氣'], ['质', '質'], ['细', '細'], ['闪', '閃'], ['渐', '漸'],
-    ['层', '層'], ['点', '點'], ['条', '條'], ['纹', '紋'], ['结', '結'], ['爱', '愛'], ['动', '動'],
-    ['约', '約'], ['会', '會'], ['节', '節'], ['庆', '慶'], ['华', '華'], ['复', '復'], ['优', '優'],
-    ['丽', '麗'], ['适', '適'], ['这', '這'], ['个', '個'], ['吗', '嗎'], ['没', '沒'], ['风', '風'],
-    ['类', '類'], ['颜', '顏'], ['圣', '聖'], ['诞', '誕'], ['长', '長'], ['宽', '寬'], ['轻', '輕'],
-    ['设', '設'], ['计', '計'], ['温', '溫'], ['显', '顯'], ['韩', '韓'], ['国', '國'], ['欧', '歐'],
-    ['简', '簡'], ['单', '單'], ['时', '時'], ['间', '間'], ['买', '買'], ['卖', '賣'], ['价', '價'],
-    ['钱', '錢'], ['与', '與'], ['为', '為'], ['于', '於'], ['后', '後'], ['发', '發'], ['头', '頭'],
-    ['脸', '臉'], ['鸭', '鴨'], ['鸡', '雞'], ['鸟', '鳥'], ['鱼', '魚'], ['马', '馬'], ['赛', '賽'],
-    ['樱', '櫻'], ['极', '極'], ['镜', '鏡'], ['还', '還'], ['过', '過'], ['来', '來'], ['对', '對'],
-    ['说', '說'], ['么', '麼'], ['样', '樣'], ['种', '種'], ['满', '滿'], ['欢', '歡'], ['双', '雙'],
-    ['边', '邊'], ['带', '帶'], ['体', '體'], ['软', '軟'], ['浅', '淺'], ['深', '深'], ['浓', '濃'],
-    ['淡', '淡'], ['叠', '疊'], ['绘', '繪'], ['饰', '飾'], ['装', '裝'], ['感', '感'], ['觉', '覺'],
-    ['内', '內'], ['块', '塊'], ['两', '兩'], ['只', '只'],
-  ]);
-
-  const normalizeText = (value) =>
-    String(value || '')
-      .toLowerCase()
-      .normalize('NFKC')
-      .replace(/[\u4e00-\u9fff]/g, (ch) => S2T.get(ch) || ch)
-      .replace(/[，。！？、；：,.!?;:()（）\[\]【】「」『』"'“”‘’·…—–~～/\\|+$]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  const T2S = new Map([...S2T].map(([simplified, traditional]) => [traditional, simplified]));
-  const toSimplified = (value) => [...String(value || '')].map((ch) => T2S.get(ch) || ch).join('');
-
-  const STOPWORDS = new Set(
-    [
-      '有', '沒有', '沒', '想', '想要', '想找', '找', '尋找', '要', '需要', '希望', '一個', '一款', '一件', '一雙',
-      '款', '款式', '商品', '產品', '穿戴甲', '美甲', '指甲', '的', '和', '跟', '或', '或者', '還是', '與',
-      '及', '以及', '適合', '能', '可以', '嗎', '呢', '啊', '吧', '喔', '哦', '推薦', '一下', '一些',
-      '哪種', '什麼', '怎麼', '哪', '哪些', '我', '我們', '你', '妳', '她', '他', '朋友', '閨蜜', '送', '禮物',
-      '這種', '那種', '這個', '那個', '風格', '類型', '樣子', '有點', '比較', '很', '最', '非常', '好看',
-      '漂亮', '場合', '氛圍', '效果', '感覺', '看起來', '戴起來',
-      '使用', '穿搭', '搭配', '女生', '女孩', '男生', '男友', '女友', '自己', '時間', '天氣', '季節',
-      '風', '感', '色', '系', '型', '格', '顏色', '色系', '風感', '氣質感', '風格感', '日常搭配', '價格',
-      '預算', '便宜', '貴', '元', '塊', 'twd', 'nt', '以下', '以內', '以上', '起', '有找', '左右',
-    ].map(normalizeText),
-  );
-
-  const SYNONYMS = {
-    粉色: ['裸粉', '粉紅', '蜜桃'],
-    裸色: ['裸粉', '奶茶', '蜜桃'],
-    淺色: ['裸粉', '白色', '藍色', '銀色', '奶茶', '蜜桃'],
-    深色: ['黑色', '紫色', '藍色', '灰色', '棕色', '紅色'],
-    暖色: ['裸粉', '粉紅', '蜜桃', '奶茶', '棕色', '紅色', '金色'],
-    冷色: ['藍色', '紫色', '銀色', '綠色', '灰色'],
-    大地色: ['棕色', '奶茶'],
-    酒紅: ['紅色'],
-    淺藍: ['藍色'],
-    深藍: ['藍色'],
-    藍紫: ['藍色', '紫色'],
-    粉紫: ['粉紅', '紫色'],
-    通勤: ['上班'],
-    辦公室: ['上班'],
-    上班族: ['上班'],
-    出遊: ['旅行'],
-    旅遊: ['旅行'],
-    過年: ['年節'],
-    新年: ['年節'],
-    春節: ['年節'],
-    農曆新年: ['年節'],
-    結婚: ['婚禮'],
-    下午茶: ['約會', '聚會'],
-    節日: ['節慶'],
-    波點: ['點點'],
-    星點: ['星星'],
-    星芒: ['星星'],
-    菱格: ['格紋'],
-    棋盤格: ['格紋'],
-    虎紋: ['動物紋'],
-    斑馬紋: ['動物紋'],
-    小花: ['花朵'],
-    粉: ['裸粉', '粉紅', '蜜桃'],
-    紅: ['紅色'],
-    藍: ['藍色'],
-    綠: ['綠色'],
-    銀: ['銀色'],
-    金: ['金色'],
-    白: ['白色'],
-    黑: ['黑色'],
-    灰: ['灰色'],
-    黃: ['黃色'],
-    棕: ['棕色'],
-    紫: ['紫色'],
-    咖: ['棕色'],
-    星: ['星星'],
-    閃: ['細閃', '亮片'],
-  };
-
-  const aliases = new Map();
-  for (const tag of tagGroup.keys()) {
-    const key = normalizeText(tag);
-    if (key) aliases.set(key, [tag]);
-  }
-  for (const [key, tags] of Object.entries(SYNONYMS)) {
-    const normalized = normalizeText(key);
-    if (aliases.has(normalized)) continue;
-    const known = tags.filter((tag) => tagGroup.has(tag));
-    if (normalized && known.length) aliases.set(normalized, known);
-  }
-  const aliasList = [...aliases.entries()].sort((a, b) => b[0].length - a[0].length);
-  const tagAliases = new Map();
-  const rememberAlias = (tag, alias) => {
-    if (!tag || !alias) return;
-    if (!tagAliases.has(tag)) tagAliases.set(tag, new Set());
-    tagAliases.get(tag).add(alias);
-  };
-  for (const tag of tagGroup.keys()) rememberAlias(tag, tag);
-  for (const [alias, tags] of aliases) {
-    for (const tag of tags) {
-      rememberAlias(tag, alias);
-      rememberAlias(tag, toSimplified(alias));
-    }
-  }
-
-  let segmenter = null;
-  try {
-    segmenter = new Intl.Segmenter('zh-Hant', { granularity: 'word' });
-  } catch {
-    segmenter = null;
-  }
-  const segmentWords = (text) => {
-    if (segmenter) {
-      return [...segmenter.segment(text)]
-        .filter((part) => part.isWordLike)
-        .map((part) => part.segment)
-        .filter(Boolean);
-    }
-    return text.split(/\s+/).filter(Boolean);
-  };
-
-  const extractPrice = (text) => {
-    const range = text.match(/(\d{2,5})\s*(?:元|塊|twd|nt)?\s*(?:-|~|到|至)\s*(\d{2,5})\s*(?:元|塊|twd|nt)?/);
-    if (range) {
-      return {
-        rest: text.replace(range[0], ' '),
-        minPrice: Math.min(Number(range[1]), Number(range[2])),
-        maxPrice: Math.max(Number(range[1]), Number(range[2])),
-      };
-    }
-    const below = text.match(/(\d{2,5})\s*(?:元|塊|twd|nt)?\s*(?:以下|以內|內|有找)/);
-    if (below) return { rest: text.replace(below[0], ' '), minPrice: null, maxPrice: Number(below[1]) };
-    const above = text.match(/(\d{2,5})\s*(?:元|塊|twd|nt)?\s*(?:以上|起)/);
-    if (above) return { rest: text.replace(above[0], ' '), minPrice: Number(above[1]), maxPrice: null };
-    return { rest: text, minPrice: null, maxPrice: null };
-  };
-
-  const conceptGroup = (tags) => {
-    const groups = new Set(
-      tags.map((tag) => {
-        const group = tagGroup.get(tag) || 'custom';
-        return group === 'occasion' ? 'style' : group;
-      }),
-    );
-    return groups.size === 1 ? [...groups][0] : 'mixed';
-  };
-
-  /**
-   * 搜尋句中的標籤要落在哪一層：
-   * 顏色／風格依語意屬主要；場合、質感屬次要；細節若同時有主／次用法，
-   * 保留為關鍵字比對（不自動選邊），避免默默跨層縮小或放大結果。
-   */
-  const searchLayerForTags = (tags) => {
-    const groups = new Set(tags.map((tag) => tagGroup.get(tag) || 'custom'));
-    const singleGroup = groups.size === 1 ? [...groups][0] : '';
-    let primary = 0;
-    let secondary = 0;
-    for (const tag of tags) {
-      primary += primaryUsage.get(tag) || 0;
-      secondary += secondaryUsage.get(tag) || 0;
-    }
-    if (!primary && !secondary) return 'keyword';
-    if (primary && !secondary) return 'primary';
-    if (secondary && !primary) return 'secondary';
-    if (singleGroup === 'color') return 'primary';
-    if (singleGroup === 'style') return 'primary';
-    if (singleGroup === 'finish') return 'secondary';
-    if (singleGroup === 'occasion') return 'keyword';
-    return 'keyword';
-  };
-
-  const searchConceptMatches = (entry, tags, layer) => {
-    if (layer === 'primary') return tags.some((tag) => entry.primaryTags.has(tag));
-    if (layer === 'secondary') return tags.some((tag) => entry.secondaryTags.has(tag));
-    return tags.some((tag) => entry.tags.has(tag));
-  };
-
-  const parseClause = (text, hasOr = false) => {
-    const price = extractPrice(text);
-    let residual = price.rest;
-    let concepts = [];
-    const seenConcepts = new Set();
-    for (const [alias, tags] of aliasList) {
-      if (!residual.includes(alias)) continue;
-      const key = tags.slice().sort().join('|');
-      if (!seenConcepts.has(key)) {
-        concepts.push(tags);
-        seenConcepts.add(key);
-      }
-      residual = residual.split(alias).join(' ');
-    }
-    const textTerms = [];
-    const seenTerms = new Set();
-    for (const word of segmentWords(residual)) {
-      if (!word || STOPWORDS.has(word)) continue;
-      if (aliases.has(word)) {
-        const tags = aliases.get(word);
-        const key = tags.slice().sort().join('|');
-        if (!seenConcepts.has(key)) {
-          concepts.push(tags);
-          seenConcepts.add(key);
-        }
-        continue;
-      }
-      for (const piece of word.split(/\s+/)) {
-        if (!piece || STOPWORDS.has(piece) || seenTerms.has(piece)) continue;
-        seenTerms.add(piece);
-        textTerms.push(piece);
-      }
-    }
-    if (hasOr) {
-      const grouped = new Map();
-      const mergedConcepts = [];
-      for (const tags of concepts) {
-        const broad = conceptGroup(tags);
-        if (broad === 'mixed') {
-          mergedConcepts.push(tags);
-          continue;
-        }
-        if (!grouped.has(broad)) {
-          const bucket = [];
-          grouped.set(broad, bucket);
-          mergedConcepts.push(bucket);
-        }
-        grouped.get(broad).push(...tags);
-      }
-      concepts = mergedConcepts.map((tags) => [...new Set(tags)]);
-    }
-    const primaryTags = new Set();
-    const secondaryTags = new Set();
-    const remainingConcepts = [];
-    for (const tags of concepts) {
-      if (!hasOr && tags.length === 1) {
-        const layer = searchLayerForTags(tags);
-        if (layer === 'primary') {
-          primaryTags.add(tags[0]);
-          continue;
-        }
-        if (layer === 'secondary') {
-          secondaryTags.add(tags[0]);
-          continue;
-        }
-      }
-      remainingConcepts.push(tags);
-    }
-    return {
-      concepts: remainingConcepts,
-      textTerms,
-      minPrice: price.minPrice,
-      maxPrice: price.maxPrice,
-      primaryTags,
-      secondaryTags,
-    };
-  };
-
-  const parseQuery = (raw) => {
-    const normalized = normalizeText(raw);
-    if (!normalized) return null;
-    const hasOr = /(?:或者|或是|還是|或|\bor\b)/i.test(normalized);
-    const clause = parseClause(
-      normalized.replace(/\s*(?:或者|或是|還是|或|\bor\b)\s*/gi, ' ').trim(),
-      hasOr,
-    );
-    return clause.concepts.length ||
-      clause.textTerms.length ||
-      clause.primaryTags.size ||
-      clause.secondaryTags.size ||
-      clause.minPrice != null ||
-      clause.maxPrice != null
-      ? { clauses: [clause], primaryTags: clause.primaryTags, secondaryTags: clause.secondaryTags }
-      : null;
-  };
-
-  const matchesQuery = (entry, parsed) => {
-    if (!parsed) return true;
-    return parsed.clauses.some((clause) => {
-      if (clause.concepts.some((tags) => !searchConceptMatches(entry, tags, searchLayerForTags(tags)))) return false;
-      if (clause.textTerms.some((term) => !entry.text.includes(term))) return false;
-      if (clause.minPrice != null && entry.price < clause.minPrice) return false;
-      if (clause.maxPrice != null && entry.price > clause.maxPrice) return false;
-      return true;
-    });
-  };
-
-  const searchIndex = new Map(
-    items.map((item) => [
-      item,
-      {
-        text: normalizeText(item.dataset.search),
-        tags: new Set(String(item.dataset.tags || '').split('|').filter(Boolean)),
-        primaryTags: new Set(String(item.dataset.primaryTags || '').split('|').filter(Boolean)),
-        secondaryTags: new Set(String(item.dataset.secondaryTags || '').split('|').filter(Boolean)),
-        price: Number(item.dataset.price || 0),
-      },
-    ]),
-  );
-  let parsedQuerySource = null;
-  let parsedQuery = null;
-  const queryFor = (raw) => {
-    if (raw !== parsedQuerySource) {
-      parsedQuerySource = raw;
-      parsedQuery = parseQuery(parseSearchConditions(raw).residual);
-    }
-    return parsedQuery;
-  };
-
   const el = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -385,54 +43,57 @@
     .map((option) => option.value)
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
-  const SORT_PATTERNS = [
-    ['price-asc', /(?:價格|價錢)?(?:由低到高|低到高|由便宜到貴|便宜到貴|最便宜|低至高)/g],
-    ['price-desc', /(?:價格|價錢)?(?:由高到低|高到低|由貴到便宜|貴到便宜|最貴|高至低)/g],
-    ['name', /(?:依|按)?名稱(?:排序)?/g],
-    ['featured', /(?:推薦|精選)(?:排序|順序)?/g],
-  ];
-
-  const parseSearchConditions = (raw) => {
-    const normalized = normalizeText(raw);
-    const extracted = extractPrice(normalized);
-    let residual = extracted.rest;
-    let sort = '';
-    for (const [value, pattern] of SORT_PATTERNS) {
-      if (pattern.test(residual)) {
-        if (!sort) sort = value;
-        residual = residual.replace(pattern, ' ');
-      }
-      pattern.lastIndex = 0;
-    }
-    let category = '';
-    for (const option of categoryOptions) {
-      const needle = normalizeText(option);
-      // 同時是標籤的分類名稱（法式、貓眼、漸層）交給標籤篩選，避免把籠統風格變成硬分類。
-      if (!needle || aliases.has(needle) || !residual.includes(needle)) continue;
-      category = option;
-      residual = residual.split(needle).join(' ');
-      break;
-    }
-    let shape = '';
-    for (const option of shapeOptions) {
-      const needle = normalizeText(option);
-      if (!needle || !residual.includes(needle)) continue;
-      shape = option;
-      residual = residual.split(needle).join(' ');
-      break;
-    }
-    const priceMin = extracted.minPrice;
-    const priceMax = extracted.maxPrice;
-    const priceRange =
-      priceMin != null || priceMax != null ? `${priceMin ?? 0}-${priceMax ?? 999999}` : '';
-    return {
-      category,
-      shape,
-      sort,
-      priceRange,
-      residual: residual.replace(/\s+/g, ' ').trim(),
-    };
-  };
+  const engine = window.MellowSearchEngine.createEngine({
+    tagGroups: (() => {
+      const groups = new Map();
+      document.querySelectorAll('[data-tag][data-group]').forEach((btn) => {
+        const id = btn.dataset.group || 'custom';
+        if (!groups.has(id)) groups.set(id, new Set());
+        groups.get(id).add(btn.dataset.tag);
+      });
+      return [...groups].map(([id, tags]) => ({ id, tags: [...tags].filter(Boolean) }));
+    })(),
+    products: items.map((item) => ({
+      tags: String(item.dataset.tags || '').split('|').filter(Boolean),
+      primaryTags: String(item.dataset.primaryTags || '').split('|').filter(Boolean),
+      secondaryTags: String(item.dataset.secondaryTags || '').split('|').filter(Boolean),
+      priceTwd: Number(item.dataset.price || 0),
+      category: item.dataset.category || '',
+      nailShape: String(item.dataset.shapes || '').replace(/\|/g, '、'),
+      name: item.dataset.name || '',
+      sku: item.dataset.sku || '',
+    })),
+    categories: categoryOptions,
+    shapes: shapeOptions,
+  });
+  const {
+    tagGroup,
+    tagAliases,
+    primaryAvailable,
+    secondaryAvailable,
+    normalizeText,
+    parseSearchConditions,
+    normalizeAiPayload,
+    queryFor,
+  } = engine;
+  const searchIndex = new Map(
+    items.map((item) => [
+      item,
+      engine.entryFrom({
+        item,
+        searchText: item.dataset.search || '',
+        tags: String(item.dataset.tags || '').split('|').filter(Boolean),
+        primaryTags: String(item.dataset.primaryTags || '').split('|').filter(Boolean),
+        secondaryTags: String(item.dataset.secondaryTags || '').split('|').filter(Boolean),
+        price: Number(item.dataset.price || 0),
+        category: item.dataset.category || '',
+        shapes: String(item.dataset.shapes || '').split('|').filter(Boolean),
+        name: item.dataset.name || '',
+        sku: item.dataset.sku || '',
+        order: Number(item.dataset.order || 0),
+      }),
+    ]),
+  );
   const state = {
     q: '',
     category: '',
@@ -484,41 +145,6 @@
     if (secondary) return 'secondary';
     return 'none';
   };
-
-  function normalizeAiPayload(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    const groups = (value, available, maxGroups) => {
-      const list = Array.isArray(value) ? value : [];
-      const out = [];
-      for (const item of list) {
-        const tags = [
-          ...new Set(
-            (Array.isArray(item) ? item : [item])
-              .map((tag) => String(tag || '').trim())
-              .filter((tag) => available.has(tag)),
-          ),
-        ].slice(0, 6);
-        if (tags.length) out.push(tags);
-        if (out.length >= maxGroups) break;
-      }
-      return out;
-    };
-    const primaryGroups = groups(raw.primaryGroups, primaryAvailable, 4);
-    const secondaryGroups = groups(raw.secondaryGroups, secondaryAvailable, 6);
-    const excludePrimaryGroups = groups(raw.excludePrimaryGroups, primaryAvailable, 4);
-    const excludeSecondaryGroups = groups(raw.excludeSecondaryGroups, secondaryAvailable, 6);
-    const explanation = String(raw.explanation || '').trim().slice(0, 300);
-    if (
-      !primaryGroups.length &&
-      !secondaryGroups.length &&
-      !excludePrimaryGroups.length &&
-      !excludeSecondaryGroups.length &&
-      !explanation
-    ) {
-      return null;
-    }
-    return { primaryGroups, secondaryGroups, excludePrimaryGroups, excludeSecondaryGroups, explanation };
-  }
 
   function aiPriceRange(min, max) {
     if (min == null && max == null) return '';
@@ -963,67 +589,21 @@
     }
     const query = params.toString();
     history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
+    const cardEntry = document.getElementById('shopCardEntry');
+    if (cardEntry) {
+      const cardParams = new URLSearchParams(params);
+      cardParams.delete('page');
+      const cardQuery = cardParams.toString();
+      cardEntry.href = `/shop/cards/${cardQuery ? `?${cardQuery}` : ''}`;
+    }
   }
 
   function matches(item) {
-    if (state.category && item.dataset.category !== state.category) return false;
-    if (state.shape) {
-      const shapes = String(item.dataset.shapes || '').split('|');
-      if (!shapes.includes(state.shape)) return false;
-    }
-    if (state.price) {
-      const [min, max] = state.price.split('-').map(Number);
-      const price = Number(item.dataset.price || 0);
-      if (price < min || price > max) return false;
-    }
-    if (state.ai) {
-      const entry = searchIndex.get(item);
-      if (
-        state.ai.primaryGroups.some(
-          (group) => !group.some((tag) => entry.primaryTags.has(tag)),
-        )
-      ) {
-        return false;
-      }
-      if (
-        state.ai.secondaryGroups.some(
-          (group) => !group.some((tag) => entry.secondaryTags.has(tag)),
-        )
-      ) {
-        return false;
-      }
-      if (
-        state.ai.excludePrimaryGroups.some((group) =>
-          group.some((tag) => entry.primaryTags.has(tag)),
-        )
-      ) {
-        return false;
-      }
-      if (
-        state.ai.excludeSecondaryGroups.some((group) =>
-          group.some((tag) => entry.secondaryTags.has(tag)),
-        )
-      ) {
-        return false;
-      }
-    } else if (state.q && !matchesQuery(searchIndex.get(item), queryFor(state.q))) {
-      return false;
-    }
-    if (state.primaryTags.size || state.secondaryTags.size || state.searchPrimaryTags.size || state.searchSecondaryTags.size) {
-      const entry = searchIndex.get(item);
-      if ([...effectivePrimaryTags()].some((tag) => !entry.primaryTags.has(tag))) return false;
-      if ([...effectiveSecondaryTags()].some((tag) => !entry.secondaryTags.has(tag))) return false;
-    }
-    return true;
+    return engine.matchesState(searchIndex.get(item), state);
   }
 
   function sortItems(list) {
-    return list.slice().sort((a, b) => {
-      if (state.sort === 'price-asc') return Number(a.dataset.price) - Number(b.dataset.price);
-      if (state.sort === 'price-desc') return Number(b.dataset.price) - Number(a.dataset.price);
-      if (state.sort === 'name') return String(a.dataset.name || '').localeCompare(String(b.dataset.name || ''), 'zh-Hant-TW');
-      return Number(a.dataset.order) - Number(b.dataset.order);
-    });
+    return engine.sortEntries(list.map((item) => searchIndex.get(item)), state.sort).map((entry) => entry.item);
   }
 
   function hasActiveFilters() {
