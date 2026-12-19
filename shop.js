@@ -505,9 +505,19 @@
     };
     const primaryGroups = groups(raw.primaryGroups, primaryAvailable, 4);
     const secondaryGroups = groups(raw.secondaryGroups, secondaryAvailable, 6);
+    const excludePrimaryGroups = groups(raw.excludePrimaryGroups, primaryAvailable, 4);
+    const excludeSecondaryGroups = groups(raw.excludeSecondaryGroups, secondaryAvailable, 6);
     const explanation = String(raw.explanation || '').trim().slice(0, 300);
-    if (!primaryGroups.length && !secondaryGroups.length && !explanation) return null;
-    return { primaryGroups, secondaryGroups, explanation };
+    if (
+      !primaryGroups.length &&
+      !secondaryGroups.length &&
+      !excludePrimaryGroups.length &&
+      !excludeSecondaryGroups.length &&
+      !explanation
+    ) {
+      return null;
+    }
+    return { primaryGroups, secondaryGroups, excludePrimaryGroups, excludeSecondaryGroups, explanation };
   }
 
   function aiPriceRange(min, max) {
@@ -534,6 +544,8 @@
     }
     for (const group of state.ai.primaryGroups) add('主要', group.join('／'));
     for (const group of state.ai.secondaryGroups) add('次要', group.join('／'));
+    for (const group of state.ai.excludePrimaryGroups) add('排除主要', group.join('／'));
+    for (const group of state.ai.excludeSecondaryGroups) add('排除次要', group.join('／'));
     ai.tags.hidden = !ai.tags.childElementCount;
   }
 
@@ -633,8 +645,16 @@
     const ai = normalizeAiPayload({
       primaryGroups: result.primaryTagGroups || [],
       secondaryGroups: result.secondaryTagGroups || [],
+      excludePrimaryGroups: result.excludePrimaryTagGroups || [],
+      excludeSecondaryGroups: result.excludeSecondaryTagGroups || [],
       explanation: result.explanation || '',
-    }) || { primaryGroups: [], secondaryGroups: [], explanation: '' };
+    }) || {
+      primaryGroups: [],
+      secondaryGroups: [],
+      excludePrimaryGroups: [],
+      excludeSecondaryGroups: [],
+      explanation: '',
+    };
     const hasFilter = Boolean(
       result.category ||
         result.shape ||
@@ -642,7 +662,9 @@
         result.maxPrice != null ||
         (result.sort && result.sort !== 'featured') ||
         ai.primaryGroups.length ||
-        ai.secondaryGroups.length,
+        ai.secondaryGroups.length ||
+        ai.excludePrimaryGroups.length ||
+        ai.excludeSecondaryGroups.length,
     );
     if (result.applied === false || !hasFilter) {
       updateAiQuota(usage);
@@ -914,6 +936,8 @@
         JSON.stringify({
           primaryGroups: state.ai.primaryGroups,
           secondaryGroups: state.ai.secondaryGroups,
+          excludePrimaryGroups: state.ai.excludePrimaryGroups,
+          excludeSecondaryGroups: state.ai.excludeSecondaryGroups,
           explanation: state.ai.explanation,
         }),
       );
@@ -964,6 +988,20 @@
       if (
         state.ai.secondaryGroups.some(
           (group) => !group.some((tag) => entry.secondaryTags.has(tag)),
+        )
+      ) {
+        return false;
+      }
+      if (
+        state.ai.excludePrimaryGroups.some((group) =>
+          group.some((tag) => entry.primaryTags.has(tag)),
+        )
+      ) {
+        return false;
+      }
+      if (
+        state.ai.excludeSecondaryGroups.some((group) =>
+          group.some((tag) => entry.secondaryTags.has(tag)),
         )
       ) {
         return false;
