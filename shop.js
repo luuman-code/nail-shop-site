@@ -505,16 +505,9 @@
     };
     const primaryGroups = groups(raw.primaryGroups, primaryAvailable, 4);
     const secondaryGroups = groups(raw.secondaryGroups, secondaryAvailable, 6);
-    const keywords = [
-      ...new Set(
-        (Array.isArray(raw.keywords) ? raw.keywords : [])
-          .map((value) => String(value || '').trim())
-          .filter((value) => value && [...value].length <= 20),
-      ),
-    ].slice(0, 3);
     const explanation = String(raw.explanation || '').trim().slice(0, 300);
-    if (!primaryGroups.length && !secondaryGroups.length && !keywords.length && !explanation) return null;
-    return { primaryGroups, secondaryGroups, keywords, explanation };
+    if (!primaryGroups.length && !secondaryGroups.length && !explanation) return null;
+    return { primaryGroups, secondaryGroups, explanation };
   }
 
   function aiPriceRange(min, max) {
@@ -541,7 +534,6 @@
     }
     for (const group of state.ai.primaryGroups) add('主要', group.join('／'));
     for (const group of state.ai.secondaryGroups) add('次要', group.join('／'));
-    if (state.ai.keywords.length) add('關鍵字', state.ai.keywords.join('、'));
     ai.tags.hidden = !ai.tags.childElementCount;
   }
 
@@ -641,9 +633,8 @@
     const ai = normalizeAiPayload({
       primaryGroups: result.primaryTagGroups || [],
       secondaryGroups: result.secondaryTagGroups || [],
-      keywords: result.keywords || [],
       explanation: result.explanation || '',
-    }) || { primaryGroups: [], secondaryGroups: [], keywords: [], explanation: '' };
+    }) || { primaryGroups: [], secondaryGroups: [], explanation: '' };
     const hasFilter = Boolean(
       result.category ||
         result.shape ||
@@ -657,6 +648,11 @@
       updateAiQuota(usage);
       aiNotice =
         String(result.explanation || 'AI 沒有找到可對應的現有篩選條件，請換個說法試試。').slice(0, 200);
+      track('ai_search_failure', {
+        query,
+        errorType: 'no_filter',
+        quotaRefunded: false,
+      });
       paintAiButton();
       return;
     }
@@ -714,6 +710,10 @@
     aiLoading = true;
     aiNotice = '';
     paintAiButton();
+    track('ai_search_start', {
+      query,
+      quotaRemaining: Number.isFinite(Number(aiQuota?.remaining)) ? Number(aiQuota.remaining) : undefined,
+    });
     let res;
     let raw = '';
     try {
@@ -726,6 +726,7 @@
       raw = await res.text();
     } catch {
       // 只有 fetch／讀取回應真的失敗才顯示連線失敗；伺服器 4xx／5xx 由下面顯示原因。
+      track('ai_search_failure', { query, errorType: 'network' });
       aiNotice = 'AI 搜尋連線失敗，請稍後再試。';
       aiLoading = false;
       paintAiButton();
@@ -739,14 +740,22 @@
     }
     if (data.usage) updateAiQuota(data.usage);
     if (!res.ok) {
+      track('ai_search_failure', {
+        query,
+        errorType: 'http',
+        httpStatus: res.status,
+        quotaRefunded: Boolean(data.usage?.refunded),
+      });
       aiNotice = data.error || 'AI 搜尋暫時無法使用，請稍後再試。';
     } else if (!data.result) {
+      track('ai_search_failure', { query, errorType: 'empty_result' });
       aiNotice = 'AI 沒有回傳可用的搜尋條件，請換個說法試試。';
     } else {
       try {
         applyAiResult(data.result, data.usage, query);
       } catch (error) {
         console.error('[AI 搜尋] 套用條件失敗', error);
+        track('ai_search_failure', { query, errorType: 'apply' });
         aiNotice = 'AI 搜尋結果無法套用，請稍後再試。';
       }
     }
@@ -905,7 +914,6 @@
         JSON.stringify({
           primaryGroups: state.ai.primaryGroups,
           secondaryGroups: state.ai.secondaryGroups,
-          keywords: state.ai.keywords,
           explanation: state.ai.explanation,
         }),
       );
@@ -913,7 +921,19 @@
     if (state.page > 1) params.set('page', String(state.page));
     // 保留行銷來源參數，讓 engagement.js 在商店頁重寫網址後仍讀得到。
     const incoming = new URLSearchParams(location.search);
-    for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'fbclid', 'gclid', 'igshid', 'igsh', 'msclkid', 'ttclid']) {
+    for (const key of [
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
+      'utm_term',
+      'fbclid',
+      'gclid',
+      'igshid',
+      'igsh',
+      'msclkid',
+      'ttclid',
+    ]) {
       const value = incoming.get(key);
       if (value) params.set(key, value);
     }
@@ -945,11 +965,6 @@
         state.ai.secondaryGroups.some(
           (group) => !group.some((tag) => entry.secondaryTags.has(tag)),
         )
-      ) {
-        return false;
-      }
-      if (
-        state.ai.keywords.some((keyword) => !entry.text.includes(normalizeText(keyword)))
       ) {
         return false;
       }
@@ -1190,6 +1205,7 @@
     const q = state.q.trim();
     if (!q) return;
     searchTimer = window.setTimeout(() => {
+      track('search_submit', { query: q });
       track('search', { query: q, results: lastResultCount });
     }, 700);
   };

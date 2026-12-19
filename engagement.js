@@ -15,16 +15,27 @@
     Boolean(window.MELLOW_FORCE_TRACK) || new URLSearchParams(location.search).has('mellow-track');
   const enabled = forceTrack || (!isLocal && !isPreview && /^https?:$/.test(location.protocol));
   const pageParams = new URLSearchParams(location.search);
-  const sourceParams = {
-    utmSource: pageParams.get('utm_source') || '',
-    utmMedium: pageParams.get('utm_medium') || '',
-    utmCampaign: pageParams.get('utm_campaign') || '',
-    fbclid: pageParams.get('fbclid') || '',
-    gclid: pageParams.get('gclid') || '',
-    igshid: pageParams.get('igshid') || pageParams.get('igsh') || '',
-    msclkid: pageParams.get('msclkid') || '',
-    ttclid: pageParams.get('ttclid') || '',
-  };
+  const UTM_KEYS = [
+    'utm_source',
+    'utm_medium',
+    'utm_campaign',
+    'utm_content',
+    'utm_term',
+    'fbclid',
+    'gclid',
+    'igshid',
+    'msclkid',
+    'ttclid',
+  ];
+  const environment = (() => {
+    const override = String(window.MELLOW_ENV || '').trim();
+    if (['production', 'staging', 'development', 'test'].includes(override)) return override;
+    if (isPreview) return forceTrack ? 'test' : 'development';
+    if (/\.saas\.cab$/i.test(location.hostname)) return 'production';
+    if (/\.github\.io$/i.test(location.hostname)) return 'staging';
+    if (isLocal) return forceTrack ? 'test' : 'development';
+    return /^https?:$/.test(location.protocol) ? 'production' : 'development';
+  })();
 
   const makeId = (prefix = 'v') => {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID();
@@ -117,6 +128,34 @@
     writeStorage(sessionStorage, SESSION_KEY, sessionId);
   }
 
+  // 來源只在 session 的第一個有效 UTM 或新進 URL 更新；站內導覽不會把來源洗掉。
+  // 這份資料會同時寫進 visits 與每個事件，讓 UTM 能跟到商品探索與轉換。
+  const ATTRIBUTION_KEY = 'mellow_attribution_v1';
+  const incomingUtm = {};
+  for (const key of UTM_KEYS) {
+    const value = pageParams.get(key) || (key === 'igshid' ? pageParams.get('igsh') : '');
+    if (value) incomingUtm[key] = String(value).slice(0, 120);
+  }
+  let storedAttribution = {};
+  try {
+    const parsed = JSON.parse(readStorage(sessionStorage, ATTRIBUTION_KEY) || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) storedAttribution = parsed;
+  } catch {
+    storedAttribution = {};
+  }
+  const storedUtm =
+    storedAttribution.utm && typeof storedAttribution.utm === 'object' && !Array.isArray(storedAttribution.utm)
+      ? { ...storedAttribution.utm }
+      : {};
+  const utm = Object.keys(incomingUtm).length ? { ...incomingUtm } : storedUtm;
+  const attribution = {
+    utm,
+    landingPath: storedAttribution.landingPath || location.pathname,
+    landingReferrer: storedAttribution.landingReferrer || (document.referrer || '').slice(0, 240),
+    capturedAt: storedAttribution.capturedAt || new Date().toISOString(),
+  };
+  writeStorage(sessionStorage, ATTRIBUTION_KEY, JSON.stringify(attribution));
+
   let queue = [];
   try {
     const pending = JSON.parse(readStorage(sessionStorage, QUEUE_KEY) || '[]');
@@ -181,13 +220,32 @@
       path: location.pathname,
       sku: String(sku || ''),
       meta,
+      environment,
+      utm: { ...utm },
+      referrer: (document.referrer || '').slice(0, 240),
     });
     if (queue.length > 60) queue = queue.slice(-60);
     persistQueue();
     scheduleFlush();
   };
 
-  window.MellowEngagement = { apiBase, visitorId, sessionId, enabled, isPreview, track, flush };
+  window.MellowEngagement = {
+    apiBase,
+    visitorId,
+    sessionId,
+    environment,
+    attribution,
+    enabled,
+    isPreview,
+    track,
+    flush,
+  };
+
+  const SESSION_STARTED_KEY = 'mellow_session_started_v1';
+  if (enabled && readStorage(sessionStorage, SESSION_STARTED_KEY) !== sessionId) {
+    writeStorage(sessionStorage, SESSION_STARTED_KEY, sessionId);
+    track('session_start', {});
+  }
 
   /* ---------------------------------------------------------------- 維護公告 */
   let maintenanceGate = null;
@@ -275,7 +333,18 @@
           referrer: document.referrer,
           language: navigator.language || '',
           deviceKey,
-          ...sourceParams,
+          environment,
+          utm: { ...utm },
+          utmSource: utm.utm_source || '',
+          utmMedium: utm.utm_medium || '',
+          utmCampaign: utm.utm_campaign || '',
+          utmContent: utm.utm_content || '',
+          utmTerm: utm.utm_term || '',
+          fbclid: utm.fbclid || '',
+          gclid: utm.gclid || '',
+          igshid: utm.igshid || '',
+          msclkid: utm.msclkid || '',
+          ttclid: utm.ttclid || '',
         }),
         keepalive: true,
         signal: controller.signal,
@@ -302,6 +371,28 @@
   /* ---------------------------------------------------------------- 商品頁與停留 */
   const productLink = document.getElementById('likeProduct');
   const pageSku = productLink?.dataset.sku || '';
+  if (pageSku) {
+    // 有效商品詳情：連續可見至少 3 秒才記，避免短暫誤觸與載入即計數。
+    let productViewTimer = 0;
+    const armProductView = () => {
+      if (document.hidden) return;
+      window.clearTimeout(productViewTimer);
+      productViewTimer = window.setTimeout(() => {
+        productViewTimer = 0;
+        track('product_detail_view', { sku: pageSku, context: 'product_page' });
+      }, 3000);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        window.clearTimeout(productViewTimer);
+        productViewTimer = 0;
+      } else {
+        armProductView();
+      }
+    });
+    window.addEventListener('pagehide', () => window.clearTimeout(productViewTimer), { once: true });
+    armProductView();
+  }
   const startedAt = performance.now();
   let maxScroll = 0;
   let dwellSegment = startedAt;
@@ -396,6 +487,9 @@
       if (url.hostname !== 'order.saas.cab') return;
       url.searchParams.set('vid', visitorId);
       url.searchParams.set('sid', sessionId);
+      for (const [key, value] of Object.entries(utm)) {
+        if (value && !url.searchParams.has(key)) url.searchParams.set(key, value);
+      }
       link.href = url.href;
     } catch {
       /* 不改網址也不影響原本的連結 */
