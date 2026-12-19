@@ -1207,6 +1207,8 @@
     }
     const clear = document.getElementById('shopClear');
     if (clear) clear.hidden = !hasActiveFilters();
+    const saveSearch = document.getElementById('shopSaveSearch');
+    if (saveSearch) saveSearch.hidden = !hasActiveFilters();
     paintTagButtons();
     paintLayerSelectedCounts();
     paintTagCounts(filtered);
@@ -1392,11 +1394,142 @@
     if (!event.matches) tagDialogs.forEach(closeTagDialog);
   });
 
+  function looksLikePii(value) {
+    const text = String(value || '');
+    return (
+      /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(text) ||
+      /(?<!\d)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
+      /(?<!\d)\d{9,}(?!\d)/.test(text)
+    );
+  }
+
+  function defaultSearchName() {
+    const q = String(state.q || '').trim();
+    if (q && !looksLikePii(q)) return q.slice(0, 18);
+    const labels = [];
+    if (state.category) labels.push(state.category);
+    if (state.shape) labels.push(state.shape);
+    const primary = [...effectivePrimaryTags()];
+    if (primary.length) labels.push(primary[0]);
+    const secondary = [...effectiveSecondaryTags()];
+    if (secondary.length && labels.length < 2) labels.push(secondary[0]);
+    if (labels.length) return [...new Set(labels)].slice(0, 2).join('・').slice(0, 40);
+    if (state.ai) return 'AI 搜尋';
+    if (state.price) return '價格篩選';
+    if (state.sort !== 'featured') return '排序篩選';
+    return '我的搜尋';
+  }
+
+  function setupSaveSearch() {
+    const btn = document.getElementById('shopSaveSearch');
+    const dialog = document.getElementById('shopSaveDialog');
+    const form = document.getElementById('shopSaveForm');
+    const nameInput = document.getElementById('shopSaveName');
+    const error = document.getElementById('shopSaveError');
+    const submit = document.getElementById('shopSaveSubmit');
+    if (!btn || !dialog || !form) return;
+    const close = () => {
+      if (typeof dialog.close === 'function') dialog.close();
+      else dialog.removeAttribute('open');
+    };
+    const open = () => {
+      syncUrl();
+      if (nameInput) nameInput.value = defaultSearchName();
+      if (error) error.hidden = true;
+      if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
+      window.setTimeout(() => nameInput?.focus(), 0);
+    };
+    btn.addEventListener('click', open);
+    document.querySelectorAll('[data-shop-save-close]').forEach((button) => {
+      button.addEventListener('click', close);
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) close();
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const lib = window.MellowLibrary;
+      if (!lib) {
+        if (error) {
+          error.textContent = '甲片櫃尚未載入，請稍後再試或重新整理頁面';
+          error.hidden = false;
+        }
+        return;
+      }
+      if (submit) submit.disabled = true;
+      if (error) error.hidden = true;
+      try {
+        const params = location.search.replace(/^\?/, '');
+        await lib.saveSearch({ name: nameInput?.value || '', params });
+        close();
+        lib.showToast('已保存搜尋，可在「甲片櫃」查看');
+      } catch (err) {
+        if (error) {
+          error.textContent = err?.message || '保存失敗，請稍後再試';
+          error.hidden = false;
+        }
+      } finally {
+        if (submit) submit.disabled = false;
+      }
+    });
+  }
+
+  /* 返回商店時保留搜尋條件與捲動位置：
+     條件本身已同步在 URL；這裡只在同一個 tab 的 sessionStorage 記住捲動位置。 */
+  const RETURN_KEY = 'mellow_shop_return_v1';
+  let returnSaveTimer = 0;
+  const saveShopReturn = () => {
+    try {
+      sessionStorage.setItem(
+        RETURN_KEY,
+        JSON.stringify({
+          url: `${location.pathname}${location.search}`,
+          scrollY: Math.round(window.scrollY || 0),
+          savedAt: Date.now(),
+        }),
+      );
+    } catch {
+      /* 無 sessionStorage 時仍可正常瀏覽與購買 */
+    }
+  };
+  const scheduleShopReturn = () => {
+    window.clearTimeout(returnSaveTimer);
+    returnSaveTimer = window.setTimeout(saveShopReturn, 120);
+  };
+  function restoreShopReturn() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null');
+      if (
+        saved &&
+        saved.url === `${location.pathname}${location.search}` &&
+        Number(saved.scrollY) > 0 &&
+        Date.now() - Number(saved.savedAt || 0) < 12 * 60 * 60 * 1000
+      ) {
+        window.requestAnimationFrame(() => {
+          window.scrollTo(0, Number(saved.scrollY) || 0);
+        });
+      }
+    } catch {
+      /* 損壞的本機狀態不影響頁面 */
+    }
+  }
+  window.addEventListener('scroll', scheduleShopReturn, { passive: true });
+  window.addEventListener('pagehide', saveShopReturn);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) saveShopReturn();
+  });
+
   document.getElementById('shopClear')?.addEventListener('click', clearFilters);
   document.getElementById('shopEmptyClear')?.addEventListener('click', clearFilters);
 
   readUrl();
   render();
+  setupSaveSearch();
+  restoreShopReturn();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', setupAiSearch, { once: true });
   } else {

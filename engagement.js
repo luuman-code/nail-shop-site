@@ -190,9 +190,12 @@
         keepalive,
       })
         .then((res) => {
-          if (!res.ok) return;
-          queue = queue.filter((event) => !batch.includes(event));
-          persistQueue();
+          if (res.ok) {
+            queue = queue.filter((event) => !batch.includes(event));
+            persistQueue();
+          }
+          // 一定要把回應讀完，否則瀏覽器可能一直佔著連線，讓 networkidle 與下一次 flush 卡住。
+          return res.text().catch(() => '');
         })
         .catch(() => {})
         .finally(done);
@@ -380,6 +383,9 @@
       productViewTimer = window.setTimeout(() => {
         productViewTimer = 0;
         track('product_detail_view', { sku: pageSku, context: 'product_page' });
+        window.dispatchEvent(
+          new CustomEvent('mellow:product-detail-view', { detail: { sku: pageSku } }),
+        );
       }, 3000);
     };
     document.addEventListener('visibilitychange', () => {
@@ -510,12 +516,17 @@
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
 
-    const like = target.closest('#likeProduct');
+    const like = target.closest('#likeProduct, [data-favorite-sku]');
     if (like) {
-      track('like', {
-        sku: like.dataset.sku || pageSku,
-        liked: like.getAttribute('aria-pressed') === 'true',
-      });
+      // 甲片櫃有載入時由它統一管理狀態，並在伺服器成功後才送事件；
+      // 沒載入時仍保留舊的按愛心事件，不讓收藏按鈕完全沒有追蹤。
+      if (!window.MellowLibrary) {
+        track('like', {
+          sku: like.dataset.favoriteSku || like.dataset.sku || pageSku,
+          liked: like.getAttribute('aria-pressed') === 'true',
+          source: like.dataset.favoriteSource || 'product_detail',
+        });
+      }
       return;
     }
 

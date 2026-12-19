@@ -5,7 +5,7 @@
   const pool = document.getElementById('featuredPool');
   if (!grid || !pool) return;
 
-  const cards = [...pool.querySelectorAll('.product-card')];
+  const cards = [...pool.querySelectorAll('.product-card-wrap')];
   if (!cards.length) return;
 
   const COUNT = Math.min(4, cards.length);
@@ -20,7 +20,13 @@
   let preloadPromise = Promise.resolve();
   let swapping = false;
 
-  const signature = (list) => list.map((card) => card.getAttribute('href') || '').join('|');
+  const signature = (list) =>
+    list
+      .map(
+        (card) =>
+          card.querySelector('.product-card')?.getAttribute('href') || card.getAttribute('href') || '',
+      )
+      .join('|');
   const shuffle = (list) => {
     const out = list.slice();
     for (let i = out.length - 1; i > 0; i -= 1) {
@@ -61,7 +67,7 @@
       }),
     );
 
-  let current = signature([...grid.querySelectorAll('.product-card')]);
+  let current = signature([...grid.querySelectorAll('.product-card-wrap')]);
   const render = (list) => {
     current = signature(list);
     grid.replaceChildren(...list.map((card) => card.cloneNode(true)));
@@ -69,7 +75,7 @@
 
   const canAnimate = () => !reduceMotion.matches && typeof Element.prototype.animate === 'function';
   const swap = async (list) => {
-    const oldCards = [...grid.querySelectorAll('.product-card')];
+    const oldCards = [...grid.querySelectorAll('.product-card-wrap')];
     if (canAnimate() && oldCards.length) {
       oldCards.forEach((card) => {
         card.style.willChange = 'transform, opacity, filter';
@@ -92,7 +98,7 @@
     }
     render(list);
     if (canAnimate()) {
-      [...grid.querySelectorAll('.product-card')].forEach((card, i) => {
+      [...grid.querySelectorAll('.product-card-wrap')].forEach((card, i) => {
         card.style.willChange = 'transform, opacity, filter';
         const animation = card.animate(
           [

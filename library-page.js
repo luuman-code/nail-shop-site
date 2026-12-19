@@ -1,0 +1,661 @@
+/* 我的甲片櫃頁：只負責渲染與對話框，資料狀態與匿名校驗在 library.js。 */
+(function () {
+  const AVAILABILITY_LABEL = { preorder: '預購', in_stock: '現貨', sold_out: '已售完' };
+  const SORT_LABEL = { 'price-asc': '價格低到高', 'price-desc': '價格高到低', name: '名稱' };
+  const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
+  let viewTracked = false;
+  let lib = null;
+  let catalogMap = new Map();
+  let quickProduct = null;
+  let renameTarget = '';
+  let confirmAction = null;
+  let activeTab = 'favorites';
+
+  function h(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === false || value == null) continue;
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = String(value);
+      else if (key === 'dataset') Object.assign(node.dataset, value);
+      else if (key === 'value') node.value = value;
+      else if (key === 'onClick' && typeof value === 'function') node.addEventListener('click', value);
+      else node.setAttribute(key, value === true ? '' : String(value));
+    }
+    const append = (child) => {
+      if (child == null) return;
+      if (Array.isArray(child)) child.forEach(append);
+      else node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    };
+    children.forEach(append);
+    return node;
+  }
+
+  function parseCatalog() {
+    try {
+      const raw = JSON.parse(document.getElementById('libraryCatalog')?.textContent || '[]');
+      const list = Array.isArray(raw) ? raw : [];
+      for (const product of list) {
+        if (product?.sku) catalogMap.set(String(product.sku).toUpperCase(), product);
+      }
+    } catch {
+      catalogMap = new Map();
+    }
+  }
+
+  function formatDate(value, withTime = false) {
+    const time = Number.isFinite(Number(value)) ? Number(value) : Date.parse(String(value || ''));
+    if (!time) return '';
+    try {
+      return new Intl.DateTimeFormat('zh-TW', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}),
+      }).format(new Date(time));
+    } catch {
+      return '';
+    }
+  }
+
+  function productFor(entry) {
+    const current = catalogMap.get(String(entry.sku || '').toUpperCase());
+    if (current) {
+      return {
+        ...current,
+        status: current.status || 'published',
+        available:
+          entry.available !== false &&
+          current.status === 'published' &&
+          current.availability !== 'sold_out',
+        linkable: current.status === 'published',
+      };
+    }
+    const product = entry.product && typeof entry.product === 'object' ? entry.product : {};
+    const status = entry.status || product.status || 'missing';
+    return {
+      sku: entry.sku,
+      name: product.name || '這款目前暫不可購買',
+      slug: product.slug || '',
+      image: product.image || '',
+      priceTwd: Number.isInteger(product.priceTwd) ? product.priceTwd : null,
+      category: product.category || '',
+      status,
+      availability: product.availability || '',
+      primaryTags: Array.isArray(product.primaryTags) ? product.primaryTags : [],
+      secondaryTags: Array.isArray(product.secondaryTags) ? product.secondaryTags : [],
+      nailShapeOptions: Array.isArray(product.nailShapeOptions) ? product.nailShapeOptions : [],
+      sizeOptions: Array.isArray(product.sizeOptions) ? product.sizeOptions : [],
+      available: entry.available === true && status === 'published',
+      linkable: false,
+    };
+  }
+
+  function statusLabel(product) {
+    if (product.available) return AVAILABILITY_LABEL[product.availability] || '可購買';
+    if (product.status === 'published' && product.availability === 'sold_out') return '已售完';
+    if (product.status === 'draft') return '已下架';
+    return '目前暫不可購買';
+  }
+
+  function badgeClass(product) {
+    if (product.available && product.availability === 'in_stock') return 'badge badge--stock';
+    if (product.available && product.availability === 'preorder') return 'badge badge--preorder';
+    if (product.availability === 'sold_out') return 'badge badge--soldout';
+    if (product.status === 'draft') return 'badge badge--draft';
+    return 'badge';
+  }
+
+  function similarHref(product) {
+    const tag = product.primaryTags?.[0] || product.secondaryTags?.[0] || '';
+    return tag ? `/shop/?primary=${encodeURIComponent(tag)}` : '/shop/';
+  }
+
+  function productLink(product, attrs = {}, ...children) {
+    if (!product.linkable || !product.slug) return null;
+    return h(
+      'a',
+      {
+        href: `/products/${product.slug}/`,
+        ...attrs,
+      },
+      ...children,
+    );
+  }
+
+  function buildCard(entry, kind, index) {
+    const product = productFor(entry);
+    const recent = kind === 'recent';
+    const mediaAttrs = {
+      class: 'library-card__media',
+      'aria-label': product.name ? `查看 ${product.name}` : '查看商品',
+      dataset: {
+        sku: product.sku,
+        context: recent ? 'library_recent' : 'library_favorites',
+        ...(recent ? { recentLink: '1', recentSku: product.sku, recentIndex: String(index + 1) } : {}),
+      },
+    };
+    if (product.linkable) mediaAttrs['data-product-link'] = true;
+    const media = product.image
+      ? h('img', {
+          src: product.image,
+          alt: product.name || '商品圖片',
+          loading: 'lazy',
+          decoding: 'async',
+          width: '600',
+          height: '750',
+        })
+      : h('div', { class: 'library-card__media--empty' }, '沒有商品圖片');
+    const mediaNode = h(
+      product.linkable ? 'a' : 'div',
+      product.linkable ? { ...mediaAttrs, href: `/products/${product.slug}/` } : { class: mediaAttrs.class },
+      media,
+    );
+
+    const title = product.linkable
+      ? h(
+          'a',
+          {
+            href: `/products/${product.slug}/`,
+            ...(recent
+              ? { dataset: { recentLink: '1', recentSku: product.sku, recentIndex: String(index + 1) } }
+              : {}),
+          },
+          product.name,
+        )
+      : product.name;
+    const date =
+      kind === 'favorites'
+        ? formatDate(entry.addedAt)
+        : recent
+          ? formatDate(entry.viewedAt, true)
+          : '';
+    const actions = h('div', { class: 'library-card__actions' });
+    if (kind === 'favorites') {
+      actions.append(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn--sm btn--ghost',
+            dataset: {
+              favoriteSku: product.sku,
+              favoriteSource: 'library_favorites',
+              favoriteName: product.name,
+            },
+            'aria-pressed': lib.isFavorite(product.sku) ? 'true' : 'false',
+          },
+          '取消收藏',
+        ),
+      );
+      if (product.available && catalogMap.has(product.sku)) {
+        actions.append(
+          h(
+            'button',
+            { type: 'button', class: 'btn btn--sm', dataset: { libraryAdd: product.sku } },
+            '加入購物車',
+          ),
+        );
+      } else if (product.linkable) {
+        actions.append(
+          h('a', { class: 'btn btn--sm btn--ghost', href: `/products/${product.slug}/` }, '看商品詳情'),
+        );
+      }
+    } else if (recent) {
+      if (product.available || lib.isFavorite(product.sku)) {
+        actions.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn--sm btn--ghost',
+              dataset: {
+                favoriteSku: product.sku,
+                favoriteSource: 'library_recent',
+                favoriteName: product.name,
+              },
+              'aria-pressed': lib.isFavorite(product.sku) ? 'true' : 'false',
+            },
+            lib.isFavorite(product.sku) ? '已收藏' : '收藏',
+          ),
+        );
+      }
+    }
+    if (!product.available) {
+      actions.append(
+        h('a', { class: 'btn btn--sm btn--ghost', href: similarHref(product) }, '看相似風格'),
+      );
+    }
+    return h(
+      'article',
+      { class: 'library-card' },
+      mediaNode,
+      h(
+        'div',
+        { class: 'library-card__body' },
+        h('h3', { class: 'library-card__name' }, title),
+        h(
+          'p',
+          { class: 'library-card__meta' },
+          h('span', { class: badgeClass(product), text: statusLabel(product) }),
+          product.category ? h('span', { text: product.category }) : null,
+        ),
+        date ? h('p', { class: 'library-card__date', text: `${kind === 'favorites' ? '收藏於' : '看過於'} ${date}` }) : null,
+        h(
+          'div',
+          { class: 'library-card__foot' },
+          product.priceTwd != null
+            ? h('span', { class: 'price', text: `NT$${Number(product.priceTwd).toLocaleString('zh-TW')}` })
+            : null,
+        ),
+        actions,
+      ),
+    );
+  }
+
+  function emptyState(title, body, linkLabel = '去逛逛', href = '/shop/') {
+    return h(
+      'div',
+      { class: 'library-empty' },
+      h('strong', { text: title }),
+      h('p', { class: 'small muted', text: body }),
+      h('a', { class: 'btn btn--sm', href }, linkLabel),
+    );
+  }
+
+  function renderFavorites() {
+    const container = document.getElementById('libraryFavorites');
+    if (!container) return;
+    const list = lib.favorites();
+    if (!list.length) {
+      container.replaceChildren(
+        emptyState('還沒有收藏的款式', '在商品卡或商品頁按愛心，就會出現在這裡；不用登入。', '去逛商品', '/shop/'),
+      );
+      return;
+    }
+    container.replaceChildren(...list.map((entry, index) => buildCard(entry, 'favorites', index)));
+  }
+
+  function renderRecent() {
+    const container = document.getElementById('libraryRecent');
+    const clear = document.getElementById('libraryClearRecent');
+    if (!container) return;
+    const list = lib.recent();
+    if (clear) clear.hidden = list.length === 0;
+    if (!list.length) {
+      container.replaceChildren(
+        emptyState(
+          '還沒有最近看過的款式',
+          '商品頁停留 3 秒以上才會記為有效瀏覽；看過後會依時間由新到舊排在這裡。',
+          '去逛商品',
+          '/shop/',
+        ),
+      );
+      return;
+    }
+    container.replaceChildren(...list.map((entry, index) => buildCard(entry, 'recent', index)));
+  }
+
+  function searchSummary(search) {
+    let params;
+    try {
+      params = new URLSearchParams(search.params);
+    } catch {
+      return [];
+    }
+    const labels = [];
+    const q = params.get('q');
+    if (q) labels.push(`搜尋：${q}`);
+    if (params.get('category')) labels.push(`分類：${params.get('category')}`);
+    if (params.get('shape')) labels.push(`甲型：${params.get('shape')}`);
+    if (params.get('price')) labels.push(`價格：${params.get('price')}`);
+    if (params.get('sort')) labels.push(`排序：${SORT_LABEL[params.get('sort')] || params.get('sort')}`);
+    const primary = params.getAll('primary');
+    const secondary = params.getAll('secondary');
+    if (primary.length) labels.push(`主要：${primary.slice(0, 2).join('／')}${primary.length > 2 ? ' 等' : ''}`);
+    if (secondary.length) labels.push(`次要：${secondary.slice(0, 2).join('／')}${secondary.length > 2 ? ' 等' : ''}`);
+    if (params.get('ai')) labels.push('包含 AI 主次條件');
+    return labels;
+  }
+
+  function renderSearches() {
+    const container = document.getElementById('librarySearches');
+    if (!container) return;
+    const list = lib.savedSearches();
+    if (!list.length) {
+      container.replaceChildren(
+        emptyState(
+          '還沒有保存的搜尋',
+          '在商品列表設定好條件後按「保存搜尋」，下次就能從這裡直接還原。',
+          '去商店找款式',
+          '/shop/',
+        ),
+      );
+      return;
+    }
+    container.replaceChildren(
+      ...list.map((search) => {
+        const labels = searchSummary(search);
+        return h(
+          'article',
+          { class: 'library-saved__item' },
+          h(
+            'div',
+            {},
+            h('h3', { class: 'library-saved__name', text: search.name }),
+            h(
+              'p',
+              { class: 'library-saved__meta' },
+              h('span', { text: search.searchType === 'ai' ? 'AI 搜尋' : '條件搜尋' }),
+              h('span', { text: `${search.filterCount} 個條件` }),
+              search.updatedAt ? h('span', { text: `更新於 ${formatDate(search.updatedAt, true)}` }) : null,
+              ...labels.map((label) => h('span', { text: label })),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'library-saved__actions' },
+            h(
+              'a',
+              {
+                class: 'btn btn--sm',
+                href: `/shop/?${search.params}`,
+                dataset: { openSearch: search.id },
+              },
+              '打開',
+            ),
+            h(
+              'button',
+              { type: 'button', class: 'btn btn--sm btn--ghost', dataset: { renameSearch: search.id } },
+              '改名',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn--sm btn--ghost library-delete',
+                dataset: { deleteSearch: search.id },
+              },
+              '刪除',
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  function renderCounts() {
+    const counts = {
+      favorites: lib.favorites().length,
+      recent: lib.recent().length,
+      searches: lib.savedSearches().length,
+    };
+    for (const [key, count] of Object.entries(counts)) {
+      document.querySelectorAll(`[data-library-count="${key}"]`).forEach((node) => {
+        node.textContent = String(count);
+      });
+    }
+  }
+
+  function updateSyncNote() {
+    const note = document.getElementById('librarySync');
+    if (!note) return;
+    const status = lib.status();
+    if (!status.ready) {
+      note.textContent = '正在讀取甲片櫃…';
+      note.removeAttribute('data-state');
+      return;
+    }
+    if (status.syncError === 'identity') {
+      note.textContent =
+        '目前無法驗證匿名訪客 Cookie，僅顯示這台裝置上次同步的資料；重新整理或允許 Cookie 後再試。';
+      note.dataset.state = 'error';
+    } else if (status.syncError) {
+      note.textContent = '目前無法連線到甲片櫃服務，僅顯示這台裝置上次同步的資料。';
+      note.dataset.state = 'error';
+    } else if (status.localOnly) {
+      note.textContent = '目前保存在這台裝置，尚未同步到服務端；換裝置或清除瀏覽器資料不會同步。';
+      note.removeAttribute('data-state');
+    } else {
+      note.textContent = '已同步到這個瀏覽器的匿名訪客資料；不用登入，但換裝置不會自動同步。';
+      note.removeAttribute('data-state');
+    }
+  }
+
+  function renderAll() {
+    renderFavorites();
+    renderRecent();
+    renderSearches();
+    renderCounts();
+    updateSyncNote();
+  }
+
+  function setTab(name) {
+    const next = ['favorites', 'recent', 'searches'].includes(name) ? name : 'favorites';
+    activeTab = next;
+    document.querySelectorAll('[data-library-tab]').forEach((tab) => {
+      const selected = tab.dataset.libraryTab === next;
+      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      tab.setAttribute('tabindex', selected ? '0' : '-1');
+    });
+    document.querySelectorAll('[data-library-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.libraryPanel !== next;
+    });
+    try {
+      history.replaceState(null, '', `${location.pathname}${location.search}#${next}`);
+    } catch {
+      /* 靜態站不支援 history 時仍可切換分頁 */
+    }
+  }
+
+  function openDialog(dialog) {
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  }
+
+  function closeDialog(dialog) {
+    if (!dialog) return;
+    if (typeof dialog.close === 'function') dialog.close();
+    else dialog.removeAttribute('open');
+  }
+
+  function fillSelect(select, values) {
+    if (!select) return;
+    const field = select.closest('[data-quick-field]');
+    select.replaceChildren(
+      ...values.map((value) => h('option', { value, text: value })),
+    );
+    if (values.length) select.value = values[0];
+    if (field) field.hidden = values.length === 0;
+  }
+
+  function openQuickAdd(sku) {
+    const product = catalogMap.get(String(sku || '').toUpperCase());
+    if (!product) {
+      lib.showToast('目前無法取得這款商品的尺寸資料，請回到商品頁選購', { error: true });
+      return;
+    }
+    quickProduct = product;
+    const dialog = document.getElementById('libraryQuickAdd');
+    const name = document.getElementById('libraryQuickAddName');
+    const size = document.getElementById('libraryQuickSize');
+    const shape = document.getElementById('libraryQuickShape');
+    const error = document.getElementById('libraryQuickError');
+    if (name) name.textContent = product.name || '';
+    fillSelect(size, Array.isArray(product.sizeOptions) ? product.sizeOptions : []);
+    fillSelect(shape, Array.isArray(product.nailShapeOptions) ? product.nailShapeOptions : []);
+    if (error) error.hidden = true;
+    openDialog(dialog);
+  }
+
+  function openRename(id) {
+    const search = lib.savedSearches().find((item) => item.id === id);
+    if (!search) return;
+    renameTarget = id;
+    const dialog = document.getElementById('libraryRenameDialog');
+    const input = document.getElementById('libraryRenameInput');
+    const error = document.getElementById('libraryRenameError');
+    if (input) input.value = search.name;
+    if (error) error.hidden = true;
+    openDialog(dialog);
+    window.setTimeout(() => input?.focus(), 0);
+  }
+
+  function openConfirm(message, action) {
+    const dialog = document.getElementById('libraryConfirmDialog');
+    const text = document.getElementById('libraryConfirmMessage');
+    if (text) text.textContent = message;
+    confirmAction = action;
+    openDialog(dialog);
+  }
+
+  function bind() {
+    document.querySelectorAll('[data-library-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => setTab(tab.dataset.libraryTab));
+    });
+    document.getElementById('libraryFavorites')?.addEventListener('click', (event) => {
+      const button = event.target instanceof Element ? event.target.closest('[data-library-add]') : null;
+      if (!button) return;
+      openQuickAdd(button.dataset.libraryAdd);
+    });
+    document.getElementById('libraryRecent')?.addEventListener('click', (event) => {
+      const link = event.target instanceof Element ? event.target.closest('[data-recent-link]') : null;
+      if (!link) return;
+      track('recently_viewed_click', {
+        sku: link.dataset.recentSku || '',
+        rank: Number(link.dataset.recentIndex) || 0,
+        source: 'library_recent',
+      });
+    });
+    document.getElementById('librarySearches')?.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const open = target?.closest('[data-open-search]');
+      if (open) {
+        const search = lib.savedSearches().find((item) => item.id === open.dataset.openSearch);
+        if (search) {
+          track('saved_search_open', {
+            savedSearchId: search.id,
+            searchType: search.searchType,
+          });
+        }
+        return;
+      }
+      const rename = target?.closest('[data-rename-search]');
+      if (rename) {
+        openRename(rename.dataset.renameSearch);
+        return;
+      }
+      const del = target?.closest('[data-delete-search]');
+      if (del) {
+        const search = lib.savedSearches().find((item) => item.id === del.dataset.deleteSearch);
+        if (!search) return;
+        openConfirm(`刪除「${search.name}」這筆保存的搜尋？`, () => lib.deleteSearch(search.id));
+      }
+    });
+    document.getElementById('libraryClearRecent')?.addEventListener('click', () => {
+      openConfirm('清除最近看過的紀錄？這不會取消收藏或刪除保存搜尋。', () => lib.clearRecent());
+    });
+    document.getElementById('libraryQuickAddForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!quickProduct) return;
+      if (!window.NailCart) {
+        lib.showToast('購物車暫時無法使用，請稍後再試', { error: true });
+        return;
+      }
+      const size = document.getElementById('libraryQuickSize')?.value || '';
+      const shape = document.getElementById('libraryQuickShape')?.value || '';
+      window.NailCart.add(quickProduct.sku, 1, size, shape);
+      track('add_to_cart', {
+        sku: quickProduct.sku,
+        qty: 1,
+        size,
+        shape,
+        source: 'library_favorites',
+      });
+      lib.showToast('已加入購物車');
+      closeDialog(document.getElementById('libraryQuickAdd'));
+    });
+    document.getElementById('libraryRenameForm')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const input = document.getElementById('libraryRenameInput');
+      const error = document.getElementById('libraryRenameError');
+      const button = event.submitter || event.currentTarget?.querySelector('button[type="submit"]');
+      if (!renameTarget || !input) return;
+      if (button) button.disabled = true;
+      if (error) error.hidden = true;
+      try {
+        await lib.renameSearch(renameTarget, input.value);
+        closeDialog(document.getElementById('libraryRenameDialog'));
+      } catch (err) {
+        if (error) {
+          error.textContent = err?.message || '改名失敗，請稍後再試';
+          error.hidden = false;
+        }
+      } finally {
+        if (button) button.disabled = false;
+      }
+    });
+    document.getElementById('libraryConfirmOk')?.addEventListener('click', async (event) => {
+      if (!confirmAction) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      const action = confirmAction;
+      try {
+        await action();
+        confirmAction = null;
+        closeDialog(document.getElementById('libraryConfirmDialog'));
+      } catch (err) {
+        lib.showToast(err?.message || '操作失敗，請稍後再試', { error: true });
+      } finally {
+        button.disabled = false;
+      }
+    });
+    document.querySelectorAll('[data-library-close]').forEach((button) => {
+      button.addEventListener('click', () => closeDialog(button.closest('dialog')));
+    });
+    document.querySelectorAll('.library-dialog').forEach((dialog) => {
+      dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) closeDialog(dialog);
+      });
+    });
+    window.addEventListener('hashchange', () => {
+      const tab = location.hash.replace(/^#/, '');
+      if (tab && tab !== activeTab) setTab(tab);
+    });
+  }
+
+  function boot() {
+    lib = window.MellowLibrary;
+    if (!lib) {
+      window.setTimeout(boot, 60);
+      return;
+    }
+    parseCatalog();
+    const initial = location.hash.replace(/^#/, '');
+    activeTab = ['favorites', 'recent', 'searches'].includes(initial) ? initial : 'favorites';
+    bind();
+    setTab(activeTab);
+    renderAll();
+    lib.subscribe(renderAll);
+    Promise.resolve(lib.ready)
+      .then(() => {
+        renderAll();
+        if (!viewTracked) {
+          viewTracked = true;
+          track('favorite_page_view', { itemCount: lib.favorites().length });
+        }
+      })
+      .catch(() => {});
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();
