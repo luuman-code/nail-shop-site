@@ -30,6 +30,7 @@
   let toastEl = null;
   let toastTimer = 0;
   let likeStatusTimer = 0;
+  let fetchErrorShown = false;
 
   const eng = () => window.MellowEngagement;
   const cleanSku = (value) => String(value || '').trim().toUpperCase();
@@ -266,7 +267,10 @@
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const error = new Error(data.error || `HTTP ${res.status}`);
+          const message = [401, 403].includes(res.status)
+            ? '目前無法更新資料，請重新整理頁面後再試'
+            : data.error || `HTTP ${res.status}`;
+          const error = new Error(message);
           error.status = res.status;
           throw error;
         }
@@ -332,10 +336,15 @@
       const data = await apiRequest(
         `/api/public/library?visitorId=${encodeURIComponent(identity.visitorId)}`,
       );
+      fetchErrorShown = false;
       applyServer(data);
       return true;
     } catch (error) {
       state.syncError = [401, 403].includes(Number(error?.status)) ? 'identity' : 'read';
+      if (!fetchErrorShown) {
+        fetchErrorShown = true;
+        showToast('目前無法更新甲片櫃，請稍後再試', { error: true });
+      }
       writeLocal();
       notify();
       return false;

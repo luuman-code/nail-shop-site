@@ -270,7 +270,7 @@
     const list = lib.favorites();
     if (!list.length) {
       container.replaceChildren(
-        emptyState('還沒有收藏的款式', '在商品卡或商品頁按愛心，就會出現在這裡；不用登入。', '去逛商品', '/shop/'),
+        emptyState('還沒有收藏的款式', '在商品卡或商品頁按愛心，就會出現在這裡。', '去逛商品', '/shop/'),
       );
       return;
     }
@@ -287,7 +287,7 @@
       container.replaceChildren(
         emptyState(
           '還沒有最近看過的款式',
-          '商品頁停留 3 秒以上才會記為有效瀏覽；看過後會依時間由新到舊排在這裡。',
+          '看過的商品會依時間由新到舊排在這裡。',
           '去逛商品',
           '/shop/',
         ),
@@ -398,37 +398,11 @@
     }
   }
 
-  function updateSyncNote() {
-    const note = document.getElementById('librarySync');
-    if (!note) return;
-    const status = lib.status();
-    if (!status.ready) {
-      note.textContent = '正在讀取甲片櫃…';
-      note.removeAttribute('data-state');
-      return;
-    }
-    if (status.syncError === 'identity') {
-      note.textContent =
-        '目前無法驗證匿名訪客 Cookie，僅顯示這台裝置上次同步的資料；重新整理或允許 Cookie 後再試。';
-      note.dataset.state = 'error';
-    } else if (status.syncError) {
-      note.textContent = '目前無法連線到甲片櫃服務，僅顯示這台裝置上次同步的資料。';
-      note.dataset.state = 'error';
-    } else if (status.localOnly) {
-      note.textContent = '目前保存在這台裝置，尚未同步到服務端；換裝置或清除瀏覽器資料不會同步。';
-      note.removeAttribute('data-state');
-    } else {
-      note.textContent = '已同步到這個瀏覽器的匿名訪客資料；不用登入，但換裝置不會自動同步。';
-      note.removeAttribute('data-state');
-    }
-  }
-
   function renderAll() {
     renderFavorites();
     renderRecent();
     renderSearches();
     renderCounts();
-    updateSyncNote();
   }
 
   function setTab(name) {
