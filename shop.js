@@ -464,6 +464,27 @@
         'https://order.saas.cab',
     ).replace(/\/+$/, '');
 
+  const AI_SORT_LABELS = {
+    featured: '推薦順序',
+    'price-asc': '價格低到高',
+    'price-desc': '價格高到低',
+    name: '名稱',
+  };
+  const AI_STRATEGY_LABELS = {
+    primary: '只用主要標籤',
+    secondary: '只用次要標籤',
+    mixed: '主要＋次要標籤',
+    none: '沒有使用標籤',
+  };
+  const aiStrategy = () => {
+    const primary = state.ai?.primaryGroups?.length || 0;
+    const secondary = state.ai?.secondaryGroups?.length || 0;
+    if (primary && secondary) return 'mixed';
+    if (primary) return 'primary';
+    if (secondary) return 'secondary';
+    return 'none';
+  };
+
   function normalizeAiPayload(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const groups = (value, available, maxGroups) => {
@@ -511,6 +532,13 @@
     const add = (label, text) => {
       ai.tags.append(el('span', { class: 'tag-chip shop-ai-condition' }, `${label}：${text}`));
     };
+    if (state.category) add('分類', state.category);
+    if (state.shape) add('甲型', state.shape);
+    if (state.price) add('價格', priceRangeLabel(state.price).replace('（搜尋）', ''));
+    if (state.sort !== 'featured') add('排序', AI_SORT_LABELS[state.sort] || state.sort);
+    if (state.ai.primaryGroups.length || state.ai.secondaryGroups.length) {
+      add('標籤策略', AI_STRATEGY_LABELS[aiStrategy()]);
+    }
     for (const group of state.ai.primaryGroups) add('主要', group.join('／'));
     for (const group of state.ai.secondaryGroups) add('次要', group.join('／'));
     if (state.ai.keywords.length) add('關鍵字', state.ai.keywords.join('、'));
@@ -610,6 +638,28 @@
 
   function applyAiResult(result, usage, query) {
     if (!result) return;
+    const ai = normalizeAiPayload({
+      primaryGroups: result.primaryTagGroups || [],
+      secondaryGroups: result.secondaryTagGroups || [],
+      keywords: result.keywords || [],
+      explanation: result.explanation || '',
+    }) || { primaryGroups: [], secondaryGroups: [], keywords: [], explanation: '' };
+    const hasFilter = Boolean(
+      result.category ||
+        result.shape ||
+        result.minPrice != null ||
+        result.maxPrice != null ||
+        (result.sort && result.sort !== 'featured') ||
+        ai.primaryGroups.length ||
+        ai.secondaryGroups.length,
+    );
+    if (result.applied === false || !hasFilter) {
+      updateAiQuota(usage);
+      aiNotice =
+        String(result.explanation || 'AI 沒有找到可對應的現有篩選條件，請換個說法試試。').slice(0, 200);
+      paintAiButton();
+      return;
+    }
     state.q = query;
     if (input.search) input.search.value = query;
     state.category = result.category || '';
@@ -626,13 +676,7 @@
     state.secondaryTags.clear();
     state.searchPrimaryTags.clear();
     state.searchSecondaryTags.clear();
-    state.ai =
-      normalizeAiPayload({
-        primaryGroups: result.primaryTagGroups || [],
-        secondaryGroups: result.secondaryTagGroups || [],
-        keywords: result.keywords || [],
-        explanation: result.explanation || '',
-      }) || { primaryGroups: [], secondaryGroups: [], keywords: [], explanation: '' };
+    state.ai = ai;
     state.page = 1;
     aiNotice = '';
     updateAiQuota(usage);
@@ -670,29 +714,47 @@
     aiLoading = true;
     aiNotice = '';
     paintAiButton();
+    let res;
+    let raw = '';
     try {
-      const res = await fetch(`${aiApiBase()}/api/public/ai-search`, {
+      res = await fetch(`${aiApiBase()}/api/public/ai-search`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
         body: JSON.stringify({ visitorId: eng.visitorId, query }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (data.usage) updateAiQuota(data.usage);
-      if (!res.ok) {
-        aiNotice = data.error || 'AI 搜尋暫時無法使用，請稍後再試。';
-        return;
-      }
-      if (!data.result) {
-        aiNotice = 'AI 沒有回傳可用的搜尋條件，請換個說法試試。';
-        return;
-      }
-      applyAiResult(data.result, data.usage, query);
+      raw = await res.text();
     } catch {
+      // 只有 fetch／讀取回應真的失敗才顯示連線失敗；伺服器 4xx／5xx 由下面顯示原因。
       aiNotice = 'AI 搜尋連線失敗，請稍後再試。';
-    } finally {
       aiLoading = false;
       paintAiButton();
+      return;
+    }
+    let data = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      data = {};
+    }
+    if (data.usage) updateAiQuota(data.usage);
+    if (!res.ok) {
+      aiNotice = data.error || 'AI 搜尋暫時無法使用，請稍後再試。';
+    } else if (!data.result) {
+      aiNotice = 'AI 沒有回傳可用的搜尋條件，請換個說法試試。';
+    } else {
+      try {
+        applyAiResult(data.result, data.usage, query);
+      } catch (error) {
+        console.error('[AI 搜尋] 套用條件失敗', error);
+        aiNotice = 'AI 搜尋結果無法套用，請稍後再試。';
+      }
+    }
+    try {
+      aiLoading = false;
+      paintAiButton();
+    } catch (error) {
+      console.error('[AI 搜尋] 更新按鈕失敗', error);
     }
   }
 
