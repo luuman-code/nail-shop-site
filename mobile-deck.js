@@ -47,7 +47,15 @@
   let initialized = false;
   let animating = false;
   let detailCache = new Map();
+  let detailPromises = new Map();
   let detailsSku = '';
+  let cardImages = [];
+  let cardImageIndex = 0;
+  let cardImageSku = '';
+  let cardIncomingSku = '';
+  let cardIncomingDirection = '';
+  let incomingHideTimer = 0;
+  let imageDrag = null;
   let galleryImages = [];
   let galleryIndex = 0;
   let quickProduct = null;
@@ -520,7 +528,7 @@
   /* ---------------------------------------------------------------- render */
 
   const cardMain = $('cardMain');
-  const cardNext = $('cardNext');
+  const cardIncoming = $('cardIncoming');
   const cardSkeleton = $('cardSkeleton');
   const cardEmpty = $('cardEmpty');
   const cardAnnounce = $('cardAnnounce');
@@ -537,44 +545,67 @@
     return Boolean(library()?.isFavorite?.(sku));
   }
 
-  function renderCard(product) {
-    if (!cardMain) return;
-    resetCardVisual();
+  function productImageEntries(product, detail) {
+    if (detail?.images?.length) {
+      return detail.images.map((image, index) => ({
+        image,
+        alt: detail.altTexts?.[index] || (index === 0 ? product.imageAlt || product.name : product.name),
+      }));
+    }
+    return [{ image: product.image, alt: product.imageAlt || product.name }];
+  }
+
+  function cardImageElement(product, entry, index) {
+    return h('img', {
+      class: 'mcard-card__image',
+      src: entry.image,
+      alt: entry.alt || product.name,
+      loading: index === 0 ? 'eager' : 'lazy',
+      decoding: 'async',
+      onerror: (event) => {
+        const img = event.currentTarget;
+        const media = img?.closest('.mcard-card__media');
+        img?.remove();
+        if (media && !media.querySelector('.mcard-card__image-fallback')) {
+          media.append(h('div', { class: 'mcard-card__image-fallback' }, '圖片暫時無法載入'));
+        }
+      },
+    });
+  }
+
+  function buildCardChildren(product, { interactive, images, imageIndex, imageCount }) {
     const sku = product.sku;
     const favorite = favoriteState(sku);
     const soldOut = product.availability === 'sold_out' || !product.sellable;
+    const favoriteLabel = favorite ? '已收藏' : '收藏';
     const imageButton = h(
       'button',
       {
         class: 'mcard-card__image-btn',
         type: 'button',
+        disabled: !interactive,
         'aria-label': `放大查看 ${product.name} 的商品照片`,
-        onclick: () => {
-          if (Date.now() < suppressClickUntil) return;
-          openGallery(sku);
-        },
+        onclick: interactive
+          ? () => {
+              if (Date.now() < suppressClickUntil) return;
+              openGallery(sku, cardImageIndex);
+            }
+          : undefined,
       },
-      h('img', {
-        class: 'mcard-card__image',
-        src: product.image,
-        alt: product.imageAlt || product.name,
-        loading: 'eager',
-        decoding: 'async',
-      }),
-      (product.imageCount || 0) > 1
-        ? h('span', { class: 'mcard-card__image-count' }, `1 / ${product.imageCount}`)
+      h(
+        'div',
+        { class: 'mcard-card__track', 'data-card-track': '' },
+        ...images.map((entry, index) => cardImageElement(product, entry, index)),
+      ),
+      imageCount > 1
+        ? h(
+            'span',
+            { class: 'mcard-card__image-count', 'data-card-image-count': '' },
+            `${imageIndex + 1} / ${imageCount}`,
+          )
         : null,
     );
-    imageButton.querySelector('img')?.addEventListener('error', (event) => {
-      const img = event.currentTarget;
-      if (!img?.parentNode) return;
-      const media = img.closest('.mcard-card__media');
-      img.remove();
-      if (media && !media.querySelector('.mcard-card__image-fallback')) {
-        media.append(h('div', { class: 'mcard-card__image-fallback' }, '圖片暫時無法載入'));
-      }
-    });
-    cardMain.replaceChildren(
+    return [
       h(
         'div',
         { class: 'mcard-card__head' },
@@ -608,65 +639,94 @@
           h(
             'button',
             {
-              class: `mcard-actionbtn mcard-card__fav${favorite ? ' is-favorited' : ''}`,
+              class: `mcard-actionbtn mcard-actionbtn--fav mcard-card__fav${favorite ? ' is-favorited' : ''}`,
               type: 'button',
-              id: 'cardFavorite',
-              'data-favorite-sku': sku,
-              'data-favorite-source': 'mobile_card',
-              'data-favorite-name': product.name,
+              id: interactive ? 'cardFavorite' : undefined,
+              disabled: !interactive,
+              'data-favorite-sku': interactive ? sku : undefined,
+              'data-favorite-source': interactive ? 'mobile_card' : undefined,
+              'data-favorite-name': interactive ? product.name : undefined,
               'aria-pressed': favorite ? 'true' : 'false',
               'aria-label': favorite ? `已收藏 ${product.name}` : `收藏 ${product.name}`,
               title: favorite ? '已收藏' : '收藏',
             },
-            '♡',
-            h('span', {}, favorite ? '已收藏' : '收藏'),
+            h('span', { class: 'mcard-actionbtn__icon', 'aria-hidden': 'true' }, favorite ? '♥' : '♡'),
+            h('span', { class: 'mcard-actionbtn__label' }, favoriteLabel),
           ),
           h(
             'button',
             {
-              class: 'mcard-actionbtn',
+              class: 'mcard-actionbtn mcard-actionbtn--detail',
               type: 'button',
-              onclick: () => openDetails(sku),
+              disabled: !interactive,
+              onclick: interactive ? () => openDetails(sku) : undefined,
             },
             '資料',
           ),
           h(
             'button',
             {
+              class: 'mcard-actionbtn mcard-actionbtn--share',
+              type: 'button',
+              disabled: !interactive,
+              onclick: interactive ? () => shareProduct(sku) : undefined,
+            },
+            '分享',
+          ),
+          h(
+            'button',
+            {
               class: 'mcard-actionbtn mcard-actionbtn--primary',
               type: 'button',
-              disabled: soldOut,
-              onclick: () => openQuickAdd(sku),
+              disabled: soldOut || !interactive,
+              onclick: interactive ? () => openQuickAdd(sku) : undefined,
             },
             soldOut ? '已售完' : '加入購物車',
           ),
         ),
       ),
+    ];
+  }
+
+  function renderCard(product) {
+    if (!cardMain) return;
+    cancelImageDrag();
+    resetCardVisual();
+    const sku = product.sku;
+    cardImages = productImageEntries(product, detailCache.get(sku));
+    cardImageSku = sku;
+    cardImageIndex = 0;
+    const imageCount = Math.max(cardImages.length, product.imageCount || 0);
+    cardMain.replaceChildren(
+      ...buildCardChildren(product, {
+        interactive: true,
+        images: cardImages,
+        imageIndex: 0,
+        imageCount,
+      }),
     );
     cardMain.dataset.sku = sku;
     cardMain.setAttribute(
       'aria-label',
       `${product.name}，${formatPrice(product.priceTwd)}，${product.availabilityLabel || ''}`,
     );
+    bindImageCarousel();
+    prefetchCardDetail(sku);
   }
 
-  function renderNextCard() {
-    if (!cardNext) return;
-    const entry = peekSku ? bySku.get(peekSku) : null;
-    if (!entry) {
-      cardNext.hidden = true;
-      cardNext.replaceChildren();
-      return;
-    }
-    cardNext.hidden = false;
-    cardNext.replaceChildren(
-      h('img', {
-        src: entry.item.image,
-        alt: '',
-        loading: 'lazy',
-        decoding: 'async',
+  function renderIncomingCard(product) {
+    if (!cardIncoming) return;
+    const images = productImageEntries(product, null);
+    cardIncoming.replaceChildren(
+      ...buildCardChildren(product, {
+        interactive: false,
+        images,
+        imageIndex: 0,
+        imageCount: Math.max(images.length, product.imageCount || 0),
       }),
     );
+    cardIncoming.dataset.sku = product.sku;
+    cardIncoming.setAttribute('aria-hidden', 'true');
   }
 
   function announce(text) {
@@ -677,13 +737,10 @@
     if (!initialized) return;
     const product = currentProduct();
     if (!product) {
+      hideIncoming(true);
       if (cardMain) {
         cardMain.hidden = true;
         cardMain.replaceChildren();
-      }
-      if (cardNext) {
-        cardNext.hidden = true;
-        cardNext.replaceChildren();
       }
       if (cardEmpty) cardEmpty.hidden = false;
       if (cardSkeleton) cardSkeleton.hidden = true;
@@ -694,8 +751,8 @@
     if (cardEmpty) cardEmpty.hidden = true;
     if (cardMain) cardMain.hidden = false;
     if (cardSkeleton) cardSkeleton.hidden = true;
+    hideIncoming(true);
     renderCard(product);
-    renderNextCard();
     renderChrome();
     announce(
       `第 ${timelineIndex + 1} / ${timeline.length} 款，${product.name}，${formatPrice(product.priceTwd)}，${product.availabilityLabel || ''}`,
@@ -865,9 +922,267 @@
     });
   }
 
+  /* ---------------------------------------------------------------- image carousel */
+
+  function cardImageTotal() {
+    return Math.max(cardImages.length, currentProduct()?.imageCount || 0);
+  }
+
+  function updateCardImageUi() {
+    const total = cardImageTotal();
+    const button = cardMain?.querySelector('.mcard-card__image-btn');
+    if (!button) return;
+    let count = button.querySelector('[data-card-image-count]');
+    if (total > 1) {
+      if (!count) {
+        count = h('span', { class: 'mcard-card__image-count', 'data-card-image-count': '' });
+        button.append(count);
+      }
+      count.textContent = `${cardImageIndex + 1} / ${total}`;
+    } else if (count) {
+      count.remove();
+    }
+    button.setAttribute(
+      'aria-label',
+      total > 1
+        ? `放大查看 ${currentProduct()?.name || '商品'} 的照片，第 ${cardImageIndex + 1} / ${total} 張`
+        : `放大查看 ${currentProduct()?.name || '商品'} 的商品照片`,
+    );
+  }
+
+  function hydrateCardImages(sku, detail) {
+    if (cleanSku(sku) !== cardImageSku || cleanSku(sku) !== currentSku || !detail?.images?.length) return;
+    const product = currentProduct();
+    if (!product) return;
+    const images = productImageEntries(product, detail);
+    if (
+      images.length === cardImages.length &&
+      images.every((entry, index) => entry.image === cardImages[index]?.image)
+    ) {
+      return;
+    }
+    cardImages = images;
+    cardImageIndex = clamp(cardImageIndex, 0, images.length - 1);
+    const track = cardMain?.querySelector('[data-card-track]');
+    if (track) {
+      track.style.transition = 'none';
+      track.replaceChildren(...images.map((entry, index) => cardImageElement(product, entry, index)));
+      track.style.transform = `translate3d(${-cardImageIndex * 100}%, 0, 0)`;
+      window.requestAnimationFrame(() => {
+        track.style.transition = '';
+      });
+    }
+    updateCardImageUi();
+  }
+
+  function prefetchCardDetail(sku) {
+    const key = cleanSku(sku);
+    if (!key) return;
+    if (detailCache.has(key)) {
+      hydrateCardImages(key, detailCache.get(key));
+      return;
+    }
+    fetchDetail(key)
+      .then((detail) => {
+        if (currentSku === key) hydrateCardImages(key, detail);
+      })
+      .catch(() => {
+        /* 主圖仍可用；圖片細節失敗不阻擋卡片 */
+      });
+  }
+
+  function removeImageDragListeners() {
+    window.removeEventListener('pointermove', onImagePointerMove);
+    window.removeEventListener('pointerup', onImagePointerEnd);
+    window.removeEventListener('pointercancel', onImagePointerEnd);
+  }
+
+  function resetImageTrack() {
+    const track = cardMain?.querySelector('[data-card-track]');
+    if (!track) return;
+    track.style.transition = '';
+    track.style.transform = `translate3d(${-cardImageIndex * 100}%, 0, 0)`;
+    updateCardImageUi();
+  }
+
+  function cancelImageDrag() {
+    if (!imageDrag) return;
+    removeImageDragListeners();
+    imageDrag = null;
+    resetImageTrack();
+  }
+
+  function onImagePointerDown(event) {
+    if (!initialized || animating || isAnyDialogOpen()) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (cardImages.length <= 1) {
+      if (cardImageTotal() > 1) prefetchCardDetail(currentSku);
+      return;
+    }
+    const width = cardMain?.querySelector('.mcard-card__image-btn')?.clientWidth || cardMain?.clientWidth || 1;
+    imageDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastT: performance.now(),
+      startT: performance.now(),
+      width: Math.max(1, width),
+      index: cardImageIndex,
+      active: false,
+      vertical: false,
+    };
+    window.addEventListener('pointermove', onImagePointerMove, { passive: false });
+    window.addEventListener('pointerup', onImagePointerEnd);
+    window.addEventListener('pointercancel', onImagePointerEnd);
+  }
+
+  function onImagePointerMove(event) {
+    if (!imageDrag || event.pointerId !== imageDrag.pointerId) return;
+    const dx = event.clientX - imageDrag.startX;
+    const dy = event.clientY - imageDrag.startY;
+    const now = performance.now();
+    imageDrag.lastT = now;
+    if (!imageDrag.active) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+        imageDrag.vertical = true;
+        removeImageDragListeners();
+        imageDrag = null;
+        return;
+      }
+      if (Math.abs(dx) <= Math.abs(dy)) return;
+      imageDrag.active = true;
+      const track = cardMain?.querySelector('[data-card-track]');
+      if (track) track.style.transition = 'none';
+    }
+    if (!imageDrag.active) return;
+    event.preventDefault();
+    const atStart = imageDrag.index <= 0;
+    const atEnd = imageDrag.index >= cardImages.length - 1;
+    const resistance = (dx > 0 && atStart) || (dx < 0 && atEnd) ? 0.32 : 1;
+    const offset = dx * resistance;
+    const track = cardMain?.querySelector('[data-card-track]');
+    if (track) {
+      track.style.transform = `translate3d(${-imageDrag.index * imageDrag.width + offset}px, 0, 0)`;
+    }
+  }
+
+  function onImagePointerEnd(event) {
+    if (!imageDrag || event.pointerId !== imageDrag.pointerId) return;
+    const dx = event.clientX - imageDrag.startX;
+    const active = imageDrag.active;
+    const index = imageDrag.index;
+    const width = imageDrag.width;
+    const velocity = Math.abs(dx) / Math.max(1, performance.now() - imageDrag.startT);
+    removeImageDragListeners();
+    imageDrag = null;
+    if (!active) return;
+    suppressClickUntil = Date.now() + 350;
+    const threshold = width * 0.18;
+    const fast = velocity > 0.45 && Math.abs(dx) > 14;
+    if (Math.abs(dx) < threshold && !fast) {
+      resetImageTrack();
+      return;
+    }
+    const direction = dx < 0 ? 1 : -1;
+    const nextIndex = clamp(index + direction, 0, cardImages.length - 1);
+    const sku = currentSku;
+    if (nextIndex === index) {
+      resetImageTrack();
+      return;
+    }
+    cardImageIndex = nextIndex;
+    resetImageTrack();
+    track('gallery_view', { sku, index: cardImageIndex, context: 'mobile_card' });
+  }
+
+  function bindImageCarousel() {
+    const button = cardMain?.querySelector('.mcard-card__image-btn');
+    if (!button) return;
+    button.addEventListener('pointerdown', onImagePointerDown);
+    updateCardImageUi();
+  }
+
   /* ---------------------------------------------------------------- drag */
 
   let drag = null;
+
+  function restIncomingTransform(direction) {
+    const width = cardMain?.offsetWidth || 320;
+    return `translate3d(${direction === 'right' ? -width : width}px, 0, 0)`;
+  }
+
+  function positionIncomingCard() {
+    if (!cardIncoming || !cardMain) return;
+    cardIncoming.style.left = `${cardMain.offsetLeft}px`;
+    cardIncoming.style.top = `${cardMain.offsetTop}px`;
+    cardIncoming.style.width = `${cardMain.offsetWidth}px`;
+    cardIncoming.style.height = `${cardMain.offsetHeight}px`;
+  }
+
+  function incomingCandidate(direction) {
+    if (direction === 'right') {
+      return timelineIndex < timeline.length - 1 ? timeline[timelineIndex + 1] : peekSku;
+    }
+    return timelineIndex > 0 ? timeline[timelineIndex - 1] : '';
+  }
+
+  function hideIncoming(immediate = false) {
+    if (!cardIncoming) return;
+    window.clearTimeout(incomingHideTimer);
+    const finish = () => {
+      cardIncoming.hidden = true;
+      cardIncoming.classList.remove('is-snapping', 'is-flying');
+      cardIncoming.style.transform = '';
+      cardIncoming.style.transition = '';
+      cardIncoming.style.opacity = '';
+      cardIncoming.replaceChildren();
+      cardIncomingSku = '';
+      cardIncomingDirection = '';
+    };
+    if (immediate || cardIncoming.hidden) {
+      finish();
+      return;
+    }
+    cardIncoming.classList.remove('is-flying');
+    cardIncoming.classList.add('is-snapping');
+    cardIncoming.style.transform = restIncomingTransform(cardIncomingDirection || 'right');
+    incomingHideTimer = window.setTimeout(finish, 260);
+  }
+
+  function prepareIncoming(direction, { force = false } = {}) {
+    if (!cardIncoming) return false;
+    const candidate = incomingCandidate(direction);
+    if (!candidate) {
+      if (!cardIncoming.hidden) hideIncoming(false);
+      return false;
+    }
+    const entry = bySku.get(cleanSku(candidate));
+    if (!entry) {
+      if (!cardIncoming.hidden) hideIncoming(false);
+      return false;
+    }
+    if (
+      !force &&
+      !cardIncoming.hidden &&
+      cardIncomingSku === cleanSku(candidate) &&
+      cardIncomingDirection === direction
+    ) {
+      return true;
+    }
+    window.clearTimeout(incomingHideTimer);
+    cardIncomingSku = cleanSku(candidate);
+    cardIncomingDirection = direction;
+    renderIncomingCard(entry.item);
+    cardIncoming.hidden = false;
+    cardIncoming.classList.remove('is-snapping', 'is-flying');
+    cardIncoming.style.transition = '';
+    cardIncoming.style.opacity = '';
+    positionIncomingCard();
+    cardIncoming.style.transform = restIncomingTransform(direction);
+    return true;
+  }
 
   function snapBack() {
     if (!cardMain) return;
@@ -876,10 +1191,71 @@
     cardMain.style.transform = '';
     cardMain.style.opacity = '';
     window.setTimeout(() => cardMain.classList.remove('is-snapping'), 280);
+    if (cardIncoming && !cardIncoming.hidden) {
+      cardIncoming.classList.remove('is-flying');
+      cardIncoming.classList.add('is-snapping');
+      cardIncoming.style.transform = restIncomingTransform(cardIncomingDirection || 'right');
+      window.clearTimeout(incomingHideTimer);
+      incomingHideTimer = window.setTimeout(() => hideIncoming(true), 260);
+    }
   }
 
   function cardRect() {
     return cardMain?.getBoundingClientRect() || { width: 320, height: 480 };
+  }
+
+  function commitNavigation(direction, source, { width, dy = 0, fromDrag = false } = {}) {
+    if (!initialized || animating) return false;
+    const can =
+      direction === 'right'
+        ? timelineIndex < timeline.length - 1 || Boolean(peekSku)
+        : timelineIndex > 0;
+    if (!can || !prepareIncoming(direction, { force: !fromDrag })) {
+      snapBack();
+      return false;
+    }
+    animating = true;
+    const flightWidth = Math.max(window.innerWidth, width || cardMain?.offsetWidth || 320) * 1.08;
+    cardMain.classList.remove('is-dragging');
+    cardMain.classList.add('is-flying');
+    cardIncoming.classList.remove('is-snapping');
+    if (!fromDrag) {
+      cardIncoming.style.transform = restIncomingTransform(direction);
+      void cardIncoming.offsetWidth;
+    }
+    cardIncoming.classList.add('is-flying');
+    cardMain.style.transform = `translate3d(${direction === 'right' ? flightWidth : -flightWidth}px, ${dy * 0.18}px, 0) rotateZ(${direction === 'right' ? 8 : -8}deg)`;
+    cardMain.style.opacity = '0';
+    cardIncoming.style.transform = 'translate3d(0, 0, 0)';
+    window.setTimeout(() => {
+      cardMain.classList.remove('is-flying');
+      cardMain.style.transform = '';
+      cardMain.style.opacity = '';
+      cardIncoming.classList.remove('is-flying', 'is-snapping');
+      cardIncoming.hidden = true;
+      cardIncoming.style.transform = '';
+      cardIncoming.replaceChildren();
+      cardIncomingSku = '';
+      cardIncomingDirection = '';
+      animating = false;
+      if (direction === 'right') goNext({ source });
+      else goPrev({ source });
+    }, 260);
+    return true;
+  }
+
+  function animateNavigate(direction, source = 'button') {
+    if (!initialized || animating || !filtered.length) return false;
+    const can =
+      direction === 'right'
+        ? timelineIndex < timeline.length - 1 || Boolean(peekSku)
+        : timelineIndex > 0;
+    if (!can) {
+      if (direction === 'right') goNext({ source });
+      else goPrev({ source });
+      return false;
+    }
+    return commitNavigation(direction, source, { fromDrag: false });
   }
 
   function onCardPointerDown(event) {
@@ -887,7 +1263,7 @@
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (
       event.target instanceof Element &&
-      event.target.closest('button:not(.mcard-card__image-btn), a, input, select, textarea, label')
+      event.target.closest('button, a, input, select, textarea, label, .mcard-card__media')
     ) {
       return;
     }
@@ -943,6 +1319,22 @@
     const tiltX = clamp((-dy / drag.height) * 7, -3, 3);
     const rotation = clamp((dx / drag.width) * 5, -4, 4);
     cardMain.style.transform = `translate3d(${dx}px, ${dy * 0.18}px, 0) rotateX(${tiltX}deg) rotateY(${tiltY}deg) rotateZ(${rotation}deg)`;
+    const direction = dx > 0 ? 'right' : 'left';
+    if (incomingCandidate(direction)) {
+      if (
+        cardIncoming?.hidden ||
+        cardIncomingSku !== cleanSku(incomingCandidate(direction)) ||
+        cardIncomingDirection !== direction
+      ) {
+        prepareIncoming(direction);
+      }
+      if (cardIncoming && !cardIncoming.hidden) {
+        const incomingX = direction === 'right' ? dx - drag.width : dx + drag.width;
+        cardIncoming.style.transform = `translate3d(${incomingX}px, ${dy * 0.18}px, 0)`;
+      }
+    } else if (cardIncoming && !cardIncoming.hidden) {
+      hideIncoming(false);
+    }
   }
 
   function cleanupDrag() {
@@ -993,20 +1385,7 @@
       snapBack();
       return;
     }
-    animating = true;
-    const flyDistance = Math.max(window.innerWidth, width) * 1.08;
-    cardMain.classList.remove('is-dragging');
-    cardMain.classList.add('is-flying');
-    cardMain.style.transform = `translate3d(${right ? flyDistance : -flyDistance}px, ${dy * 0.18}px, 0) rotateZ(${right ? 8 : -8}deg)`;
-    cardMain.style.opacity = '0';
-    window.setTimeout(() => {
-      cardMain.classList.remove('is-flying');
-      cardMain.style.transform = '';
-      cardMain.style.opacity = '';
-      animating = false;
-      if (right) goNext({ source: 'swipe' });
-      else goPrev({ source: 'swipe' });
-    }, 240);
+    commitNavigation(right ? 'right' : 'left', 'swipe', { width, dy, fromDrag: true });
   }
 
   function bindCardGestures() {
@@ -1017,10 +1396,10 @@
       if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (event.key === 'ArrowRight') {
         event.preventDefault();
-        goNext({ source: 'keyboard' });
+        animateNavigate('right', 'keyboard');
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        goPrev({ source: 'keyboard' });
+        animateNavigate('left', 'keyboard');
       }
     });
     const hint = $('cardHint');
@@ -1097,14 +1476,23 @@
   async function fetchDetail(sku) {
     const key = cleanSku(sku);
     if (detailCache.has(key)) return detailCache.get(key);
-    const res = await fetch(`/catalog/${encodeURIComponent(key)}.json`, {
-      cache: 'no-store',
-      credentials: 'same-origin',
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data) throw new Error('商品資料暫時無法讀取');
-    detailCache.set(key, data);
-    return data;
+    if (detailPromises.has(key)) return detailPromises.get(key);
+    const promise = (async () => {
+      const res = await fetch(`/catalog/${encodeURIComponent(key)}.json`, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error('商品資料暫時無法讀取');
+      detailCache.set(key, data);
+      return data;
+    })();
+    detailPromises.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      detailPromises.delete(key);
+    }
   }
 
   function detailSection(title, ...children) {
@@ -1216,7 +1604,7 @@
     $('cardGalleryNext').disabled = galleryIndex >= galleryImages.length - 1;
   }
 
-  async function openGallery(sku) {
+  async function openGallery(sku, requestedIndex = 0) {
     const key = cleanSku(sku);
     const summary = bySku.get(key)?.item;
     if (!summary) return;
@@ -1229,7 +1617,7 @@
     galleryImages = detail?.images?.length
       ? detail.images.map((src, index) => ({ image: src, alt: detail.altTexts?.[index] || summary.name }))
       : [{ image: summary.image, alt: summary.imageAlt || summary.name }];
-    galleryIndex = 0;
+    galleryIndex = clamp(Number(requestedIndex) || 0, 0, Math.max(0, galleryImages.length - 1));
     renderGallery();
     openDialog($('cardGallery'));
     track('mobile_card_gallery_open', { sku: key });
@@ -1252,7 +1640,7 @@
     const key = cleanSku(sku);
     const product = bySku.get(key)?.item || byKeyProduct(key);
     if (!product) return;
-    const url = `${location.origin}/products/${product.slug}/`;
+    const url = `${location.origin}/shop/cards/?card=${encodeURIComponent(key)}`;
     track('share', { sku: key, method: 'mobile_card' });
     try {
       if (navigator.share) {
@@ -1828,6 +2216,7 @@
     timeline = nextTimeline;
     timelineIndex = nextIndex;
     detailCache.clear();
+    detailPromises.clear();
     populateSearchOptions();
     computePeek();
     if (isAnyDialogOpen()) {
@@ -1874,8 +2263,8 @@
     $('cardSearchOpen')?.addEventListener('click', () => openSearch('search'));
     $('cardFilterOpen')?.addEventListener('click', () => openSearch('filter'));
     $('cardMenuButton')?.addEventListener('click', () => openDialog($('cardMenu')));
-    $('cardPrev')?.addEventListener('click', () => goPrev({ source: 'button' }));
-    $('cardNextBtn')?.addEventListener('click', () => goNext({ source: 'button' }));
+    $('cardPrev')?.addEventListener('click', () => animateNavigate('left', 'button'));
+    $('cardNextBtn')?.addEventListener('click', () => animateNavigate('right', 'button'));
     $('cardNew')?.addEventListener('click', goNew);
     $('cardEmptySearch')?.addEventListener('click', () => openSearch('empty'));
     $('cardEmptyClear')?.addEventListener('click', clearAllFilters);
@@ -1899,7 +2288,9 @@
       button.classList.toggle('is-favorited', liked);
       button.setAttribute('aria-pressed', liked ? 'true' : 'false');
       if (button.id === 'cardFavorite') {
-        const label = button.querySelector('span');
+        const icon = button.querySelector('.mcard-actionbtn__icon');
+        const label = button.querySelector('.mcard-actionbtn__label');
+        if (icon) icon.textContent = liked ? '♥' : '♡';
         if (label) label.textContent = liked ? '已收藏' : '收藏';
         button.title = liked ? '已收藏' : '收藏';
       }

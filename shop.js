@@ -590,12 +590,7 @@
     const query = params.toString();
     history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
     const cardEntry = document.getElementById('shopCardEntry');
-    if (cardEntry) {
-      const cardParams = new URLSearchParams(params);
-      cardParams.delete('page');
-      const cardQuery = cardParams.toString();
-      cardEntry.href = `/shop/cards/${cardQuery ? `?${cardQuery}` : ''}`;
-    }
+    if (cardEntry) cardEntry.href = '/shop/cards/';
   }
 
   function matches(item) {
