@@ -367,6 +367,16 @@
     price: document.getElementById('shopPrice'),
     sort: document.getElementById('shopSort'),
   };
+  const ai = {
+    button: document.getElementById('shopAiButton'),
+    label: document.getElementById('shopAiLabel'),
+    count: document.getElementById('shopAiCount'),
+    help: document.getElementById('shopAiHelp'),
+    result: document.getElementById('shopAiResult'),
+    explain: document.getElementById('shopAiExplain'),
+    tags: document.getElementById('shopAiTags'),
+    clear: document.getElementById('shopAiClear'),
+  };
   const categoryOptions = [...(input.category?.options || [])]
     .map((option) => option.value)
     .filter(Boolean)
@@ -433,13 +443,275 @@
     secondaryTags: new Set(),
     searchPrimaryTags: new Set(),
     searchSecondaryTags: new Set(),
+    ai: null,
     derived: { category: false, shape: false, price: false, sort: false },
     page: 1,
   };
   let lastResultCount = total;
+  let aiQuota = null;
+  let aiLoading = false;
+  let aiNotice = '';
+  let aiSetup = false;
+  let aiResetTimer = 0;
 
   const effectivePrimaryTags = () => new Set([...state.primaryTags, ...state.searchPrimaryTags]);
   const effectiveSecondaryTags = () => new Set([...state.secondaryTags, ...state.searchSecondaryTags]);
+
+  const aiApiBase = () =>
+    String(
+      window.MellowEngagement?.apiBase ||
+        document.querySelector('meta[name="mellow-api"]')?.content ||
+        'https://order.saas.cab',
+    ).replace(/\/+$/, '');
+
+  function normalizeAiPayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const groups = (value, available, maxGroups) => {
+      const list = Array.isArray(value) ? value : [];
+      const out = [];
+      for (const item of list) {
+        const tags = [
+          ...new Set(
+            (Array.isArray(item) ? item : [item])
+              .map((tag) => String(tag || '').trim())
+              .filter((tag) => available.has(tag)),
+          ),
+        ].slice(0, 6);
+        if (tags.length) out.push(tags);
+        if (out.length >= maxGroups) break;
+      }
+      return out;
+    };
+    const primaryGroups = groups(raw.primaryGroups, primaryAvailable, 4);
+    const secondaryGroups = groups(raw.secondaryGroups, secondaryAvailable, 6);
+    const keywords = [
+      ...new Set(
+        (Array.isArray(raw.keywords) ? raw.keywords : [])
+          .map((value) => String(value || '').trim())
+          .filter((value) => value && [...value].length <= 20),
+      ),
+    ].slice(0, 3);
+    const explanation = String(raw.explanation || '').trim().slice(0, 300);
+    if (!primaryGroups.length && !secondaryGroups.length && !keywords.length && !explanation) return null;
+    return { primaryGroups, secondaryGroups, keywords, explanation };
+  }
+
+  function aiPriceRange(min, max) {
+    if (min == null && max == null) return '';
+    return `${min ?? 0}-${max ?? 999999}`;
+  }
+
+  function renderAiResult() {
+    if (!ai.result) return;
+    const active = Boolean(state.ai);
+    ai.result.hidden = !active;
+    if (!active || !ai.explain || !ai.tags) return;
+    ai.explain.textContent = state.ai.explanation || '';
+    ai.tags.innerHTML = '';
+    const add = (label, text) => {
+      ai.tags.append(el('span', { class: 'tag-chip shop-ai-condition' }, `${label}：${text}`));
+    };
+    for (const group of state.ai.primaryGroups) add('主要', group.join('／'));
+    for (const group of state.ai.secondaryGroups) add('次要', group.join('／'));
+    if (state.ai.keywords.length) add('關鍵字', state.ai.keywords.join('、'));
+    ai.tags.hidden = !ai.tags.childElementCount;
+  }
+
+  function deactivateAi({ clearDerived = true } = {}) {
+    state.ai = null;
+    state.searchPrimaryTags = new Set();
+    state.searchSecondaryTags = new Set();
+    if (clearDerived) {
+      for (const field of ['category', 'shape', 'price', 'sort']) {
+        if (!state.derived[field]) continue;
+        state[field] = field === 'sort' ? 'featured' : '';
+        state.derived[field] = false;
+      }
+    }
+    aiNotice = '';
+  }
+
+  function aiQuotaMessage() {
+    if (!aiQuota) return '正在確認今日 AI 次數…';
+    if (!aiQuota.available) return 'AI 搜尋目前無法使用。';
+    if (!aiQuota.allowed) {
+      if (aiQuota.reason === 'network') return '此網路今天的 AI 搜尋次數已用完，明天再試。';
+      if (aiQuota.reason === 'global') return '今日 AI 搜尋總量已滿，請明天再試。';
+      return '今天的 2 次 AI 搜尋已用完，明天 00:00 重置。';
+    }
+    return 'AI 會把你的描述轉成篩選條件；每天 2 次，00:00 重置。';
+  }
+
+  function paintAiButton() {
+    if (!ai.button) return;
+    const engaged = Boolean(window.MellowEngagement?.enabled && window.MellowEngagement?.visitorId);
+    const active = Boolean(engaged && aiQuota?.available && aiQuota?.allowed && !aiLoading);
+    ai.button.disabled = !active;
+    ai.button.dataset.loading = aiLoading ? 'true' : 'false';
+    if (aiLoading) ai.button.setAttribute('aria-busy', 'true');
+    else ai.button.removeAttribute('aria-busy');
+    if (ai.label) ai.label.textContent = aiLoading ? 'AI 理解中…' : 'AI 幫我找';
+    if (ai.count) {
+      ai.count.textContent =
+        engaged && aiQuota?.available && Number.isFinite(Number(aiQuota.remaining))
+          ? `${Math.max(0, Number(aiQuota.remaining))}/${aiQuota.limit || 2}`
+          : '';
+    }
+    if (ai.help) {
+      if (aiNotice) ai.help.textContent = aiNotice;
+      else if (aiLoading) ai.help.textContent = 'AI 正在理解你的描述…';
+      else if (!engaged) ai.help.textContent = 'AI 搜尋只在正式商店提供。';
+      else ai.help.textContent = aiQuotaMessage();
+    }
+    ai.button.title = ai.help?.textContent || '';
+  }
+
+  function scheduleAiReset(resetAt) {
+    window.clearTimeout(aiResetTimer);
+    const delay = Number(resetAt) - Date.now() + 1000;
+    if (!Number.isFinite(delay) || delay <= 0 || delay >= 2147483000) return;
+    aiResetTimer = window.setTimeout(() => refreshAiQuota(), delay);
+  }
+
+  function updateAiQuota(usage) {
+    if (!usage) return;
+    aiQuota = { ...usage, available: true };
+    scheduleAiReset(usage.resetAt);
+  }
+
+  async function refreshAiQuota() {
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled || !eng?.visitorId) {
+      aiQuota = null;
+      paintAiButton();
+      return;
+    }
+    try {
+      const res = await fetch(
+        `${aiApiBase()}/api/public/ai-search/quota?visitorId=${encodeURIComponent(eng.visitorId)}`,
+        {
+          credentials: 'include',
+          headers: { 'X-Warehouse': '1' },
+          cache: 'no-store',
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '無法取得 AI 搜尋次數');
+      aiQuota = data;
+      aiNotice = '';
+      scheduleAiReset(data.resetAt);
+      paintAiButton();
+    } catch {
+      aiQuota = { available: false, allowed: false };
+      aiNotice = '目前無法確認 AI 搜尋次數，請稍後重新整理。';
+      paintAiButton();
+    }
+  }
+
+  function applyAiResult(result, usage, query) {
+    if (!result) return;
+    state.q = query;
+    if (input.search) input.search.value = query;
+    state.category = result.category || '';
+    state.shape = result.shape || '';
+    state.price = aiPriceRange(result.minPrice, result.maxPrice);
+    state.sort = ['price-asc', 'price-desc', 'name'].includes(result.sort) ? result.sort : 'featured';
+    state.derived = {
+      category: Boolean(state.category),
+      shape: Boolean(state.shape),
+      price: Boolean(state.price),
+      sort: state.sort !== 'featured',
+    };
+    state.primaryTags.clear();
+    state.secondaryTags.clear();
+    state.searchPrimaryTags.clear();
+    state.searchSecondaryTags.clear();
+    state.ai =
+      normalizeAiPayload({
+        primaryGroups: result.primaryTagGroups || [],
+        secondaryGroups: result.secondaryTagGroups || [],
+        keywords: result.keywords || [],
+        explanation: result.explanation || '',
+      }) || { primaryGroups: [], secondaryGroups: [], keywords: [], explanation: '' };
+    state.page = 1;
+    aiNotice = '';
+    updateAiQuota(usage);
+    syncConditionInputs();
+    render();
+    track('ai_search', { query, results: lastResultCount });
+  }
+
+  async function runAiSearch() {
+    if (aiLoading) return;
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled || !eng?.visitorId) {
+      aiNotice = 'AI 搜尋只在正式商店提供。';
+      paintAiButton();
+      return;
+    }
+    if (!aiQuota?.available || !aiQuota?.allowed) {
+      aiNotice = aiQuotaMessage();
+      paintAiButton();
+      return;
+    }
+    const query = String(input.search?.value || '').trim();
+    const length = [...query].length;
+    if (length < 2) {
+      aiNotice = '請先輸入至少 2 個字的商品描述。';
+      paintAiButton();
+      input.search?.focus();
+      return;
+    }
+    if (length > 80) {
+      aiNotice = 'AI 搜尋最多 80 個字。';
+      paintAiButton();
+      return;
+    }
+    aiLoading = true;
+    aiNotice = '';
+    paintAiButton();
+    try {
+      const res = await fetch(`${aiApiBase()}/api/public/ai-search`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
+        body: JSON.stringify({ visitorId: eng.visitorId, query }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.usage) updateAiQuota(data.usage);
+      if (!res.ok) {
+        aiNotice = data.error || 'AI 搜尋暫時無法使用，請稍後再試。';
+        return;
+      }
+      if (!data.result) {
+        aiNotice = 'AI 沒有回傳可用的搜尋條件，請換個說法試試。';
+        return;
+      }
+      applyAiResult(data.result, data.usage, query);
+    } catch {
+      aiNotice = 'AI 搜尋連線失敗，請稍後再試。';
+    } finally {
+      aiLoading = false;
+      paintAiButton();
+    }
+  }
+
+  function setupAiSearch() {
+    if (aiSetup || !ai.button) return;
+    aiSetup = true;
+    ai.button.addEventListener('click', runAiSearch);
+    ai.clear?.addEventListener('click', clearFilters);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && aiQuota?.resetAt && Date.now() >= Number(aiQuota.resetAt)) refreshAiQuota();
+    });
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled) {
+      paintAiButton();
+      return;
+    }
+    paintAiButton();
+    Promise.resolve(eng.ready).catch(() => {}).then(() => refreshAiQuota());
+  }
 
   function priceRangeLabel(range) {
     const [min, max] = String(range).split('-').map(Number);
@@ -504,6 +776,7 @@
 
   function readUrl() {
     const params = new URLSearchParams(location.search);
+    state.ai = null;
     state.q = params.get('q') || '';
     state.category = params.get('category') || '';
     state.shape = params.get('shape') || '';
@@ -521,10 +794,30 @@
       else if (secondaryAvailable.has(tag)) state.secondaryTags.add(tag);
       else state.primaryTags.add(tag);
     }
+    const aiRaw = params.get('ai');
+    if (aiRaw) {
+      try {
+        state.ai = normalizeAiPayload(JSON.parse(aiRaw));
+      } catch {
+        state.ai = null;
+      }
+    }
     state.page = Math.max(1, Number(params.get('page')) || 1);
     if (input.search) input.search.value = state.q;
-    applySearchConditions(state.q);
-    applySearchTags(state.q);
+    if (state.ai) {
+      state.searchPrimaryTags = new Set();
+      state.searchSecondaryTags = new Set();
+      state.derived = {
+        category: Boolean(state.category),
+        shape: Boolean(state.shape),
+        price: Boolean(state.price),
+        sort: state.sort !== 'featured',
+      };
+      syncConditionInputs();
+    } else {
+      applySearchConditions(state.q);
+      applySearchTags(state.q);
+    }
     if (document.getElementById('shopTagPanel')) {
       document.getElementById('shopTagPanel').open =
         state.primaryTags.size +
@@ -544,6 +837,17 @@
     if (state.sort !== 'featured') params.set('sort', state.sort);
     for (const tag of state.primaryTags) params.append('primary', tag);
     for (const tag of state.secondaryTags) params.append('secondary', tag);
+    if (state.ai) {
+      params.set(
+        'ai',
+        JSON.stringify({
+          primaryGroups: state.ai.primaryGroups,
+          secondaryGroups: state.ai.secondaryGroups,
+          keywords: state.ai.keywords,
+          explanation: state.ai.explanation,
+        }),
+      );
+    }
     if (state.page > 1) params.set('page', String(state.page));
     // 保留行銷來源參數，讓 engagement.js 在商店頁重寫網址後仍讀得到。
     const incoming = new URLSearchParams(location.search);
@@ -566,7 +870,30 @@
       const price = Number(item.dataset.price || 0);
       if (price < min || price > max) return false;
     }
-    if (state.q && !matchesQuery(searchIndex.get(item), queryFor(state.q))) return false;
+    if (state.ai) {
+      const entry = searchIndex.get(item);
+      if (
+        state.ai.primaryGroups.some(
+          (group) => !group.some((tag) => entry.primaryTags.has(tag)),
+        )
+      ) {
+        return false;
+      }
+      if (
+        state.ai.secondaryGroups.some(
+          (group) => !group.some((tag) => entry.secondaryTags.has(tag)),
+        )
+      ) {
+        return false;
+      }
+      if (
+        state.ai.keywords.some((keyword) => !entry.text.includes(normalizeText(keyword)))
+      ) {
+        return false;
+      }
+    } else if (state.q && !matchesQuery(searchIndex.get(item), queryFor(state.q))) {
+      return false;
+    }
     if (state.primaryTags.size || state.secondaryTags.size || state.searchPrimaryTags.size || state.searchSecondaryTags.size) {
       const entry = searchIndex.get(item);
       if ([...effectivePrimaryTags()].some((tag) => !entry.primaryTags.has(tag))) return false;
@@ -587,6 +914,7 @@
   function hasActiveFilters() {
     return Boolean(
       state.q ||
+        state.ai ||
         state.category ||
         state.shape ||
         state.price ||
@@ -768,12 +1096,14 @@
     paintLayerSelectedCounts();
     paintTagCounts(filtered);
     renderSelectedTags();
+    renderAiResult();
     renderPager(filtered.length, totalPages);
     syncUrl();
   }
 
   function clearFilters() {
     state.q = '';
+    state.ai = null;
     state.category = '';
     state.shape = '';
     state.price = '';
@@ -785,8 +1115,10 @@
     state.derived = { category: false, shape: false, price: false, sort: false };
     state.page = 1;
     if (input.search) input.search.value = '';
+    aiNotice = '';
     syncConditionInputs();
     render();
+    paintAiButton();
     track('filter_clear', {});
   }
 
@@ -801,11 +1133,14 @@
   };
 
   input.search?.addEventListener('input', () => {
+    if (state.ai) deactivateAi({ clearDerived: true });
+    aiNotice = '';
     state.q = input.search.value;
     applySearchConditions(state.q);
     applySearchTags(state.q);
     state.page = 1;
     render();
+    paintAiButton();
     trackSearch();
   });
   input.category?.addEventListener('change', () => {
@@ -946,4 +1281,9 @@
 
   readUrl();
   render();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupAiSearch, { once: true });
+  } else {
+    setupAiSearch();
+  }
 })();
