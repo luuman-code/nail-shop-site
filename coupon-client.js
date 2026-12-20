@@ -70,7 +70,19 @@
 
   function updateBadges() {
     const usable = current?.coupons?.filter(isUsable).length || 0;
-    const count = (Number(current?.unopened) || 0) + usable;
+    const unopened = Number(current?.unopened) || 0;
+    const campaign = current?.campaign;
+    const claimable =
+      campaign?.active && Number(campaign.budgetAvailableTwdCents) > 0
+        ? Math.max(
+            0,
+            Math.min(
+              Number(current?.dailyRemaining) || 0,
+              (Number(campaign.maxUnopened) || 0) - unopened,
+            ),
+          )
+        : 0;
+    const count = unopened + usable + claimable;
     document.querySelectorAll('[data-coupon-badge]').forEach((badge) => {
       badge.textContent = count > 99 ? '99+' : String(count);
       badge.hidden = count <= 0;
