@@ -678,7 +678,7 @@
       preloadCover(sku, { priority: position < 3 ? 'high' : 'low', highRes: position < 3 });
       window.setTimeout(run, position < 3 ? 0 : 80);
     };
-    window.setTimeout(run, 140);
+    window.setTimeout(run, 0);
   }
 
   function warmGalleryAssets(detail, limit = 3) {
@@ -698,6 +698,7 @@
         /* ignore */
       }
       image.src = src;
+      if (typeof image.decode === 'function') image.decode().catch(() => {});
     }
   }
 
@@ -1148,6 +1149,7 @@
       'aria-label',
       '每日驚喜盒：拖曳可看立體，點一下即可拆開，拆開後會變成這款商品的優惠卡。',
     );
+    prefetchNextCardData();
     scheduleIncomingWarm();
   }
 
@@ -1190,6 +1192,7 @@
     bindImageCarousel();
     prefetchCardDetail(sku);
     prefetchNearbyCovers();
+    prefetchNextCardData();
     scheduleIncomingWarm();
   }
 
@@ -1197,7 +1200,7 @@
     if (!cardIncoming) return;
     cardIncoming.classList.remove('mcard-card--box');
     delete cardIncoming.dataset.box;
-    const images = productImageEntries(product, null);
+    const images = productImageEntries(product, detailCache.get(cleanSku(product.sku)) || null);
     cardIncoming.replaceChildren(
       ...buildCardChildren(product, {
         interactive: false,
@@ -1488,16 +1491,44 @@
     const key = cleanSku(sku);
     if (!key) return;
     if (detailCache.has(key)) {
-      hydrateCardImages(key, detailCache.get(key));
+      const detail = detailCache.get(key);
+      if (currentSku === key) hydrateCardImages(key, detail);
+      else applyPrefetchedDetail(key, detail);
       return;
     }
     fetchDetail(key)
       .then((detail) => {
         if (currentSku === key) hydrateCardImages(key, detail);
+        else applyPrefetchedDetail(key, detail);
       })
       .catch(() => {
         /* 主圖仍可用；圖片細節失敗不阻擋卡片 */
       });
+  }
+
+  /**
+   * 右滑下一張卡時，除了封面，後續相冊圖片與詳情也先暖好。
+   * 只預熱緊鄰的下一張；更後面的卡片仍只先抓封面，避免一次下載過多。
+   */
+  function applyPrefetchedDetail(sku, detail) {
+    if (!detail?.images?.length) return;
+    const key = cleanSku(sku);
+    warmGalleryAssets(detail, detail.images.length);
+    if (cardIncomingSku === key && cardIncoming?.hidden) {
+      const entry = bySku.get(key);
+      if (entry) {
+        renderIncomingCard(entry.item);
+        cardIncoming.hidden = true;
+      }
+    }
+  }
+
+  function prefetchNextCardData() {
+    const next = incomingCandidate('right');
+    if (!next || isBoxEntry(next)) return;
+    const key = cleanSku(next);
+    if (!bySku.has(key)) return;
+    prefetchCardDetail(key);
   }
 
   function removeImageDragListeners() {
