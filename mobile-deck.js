@@ -69,6 +69,9 @@
   let suppressClickUntil = 0;
   let lastSearchQuery = '';
   let catalogRevalidator = null;
+  const THEME_KEY = 'mellow_card_theme';
+  let themeMode = 'auto';
+  let themeTimer = 0;
 
   const emptyState = () => ({
     q: '',
@@ -1315,10 +1318,11 @@
     }
     if (!drag.active) return;
     event.preventDefault();
-    const tiltY = clamp((dx / drag.width) * 7, -3, 3);
-    const tiltX = clamp((-dy / drag.height) * 7, -3, 3);
-    const rotation = clamp((dx / drag.width) * 5, -4, 4);
-    cardMain.style.transform = `translate3d(${dx}px, ${dy * 0.18}px, 0) rotateX(${tiltX}deg) rotateY(${tiltY}deg) rotateZ(${rotation}deg)`;
+    const tiltY = clamp((dx / drag.width) * 10, -5.5, 5.5);
+    const tiltX = clamp((-dy / drag.height) * 8, -4, 4);
+    const rotation = clamp((dx / drag.width) * 6, -3.5, 3.5);
+    const lift = clamp((Math.abs(dx) / drag.width) * 20, 0, 20);
+    cardMain.style.transform = `translate3d(${dx}px, ${dy * 0.2}px, ${lift}px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) rotateZ(${rotation}deg)`;
     const direction = dx > 0 ? 'right' : 'left';
     if (incomingCandidate(direction)) {
       if (
@@ -2238,6 +2242,93 @@
     });
   }
 
+  /* ---------------------------------------------------------------- theme */
+
+  function taipeiHour() {
+    try {
+      return Number(
+        new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Taipei',
+          hour: 'numeric',
+          hourCycle: 'h23',
+        }).format(new Date()),
+      );
+    } catch {
+      return new Date().getHours();
+    }
+  }
+
+  function effectiveTheme() {
+    if (themeMode === 'light' || themeMode === 'dark') return themeMode;
+    const hour = taipeiHour();
+    return hour >= 18 || hour < 6 ? 'dark' : 'light';
+  }
+
+  function paintTheme() {
+    const effective = effectiveTheme();
+    document.documentElement.dataset.cardTheme = effective;
+    document.documentElement.dataset.cardThemeSetting = themeMode;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', effective === 'dark' ? '#151016' : '#fff8f6');
+    const icon = $('cardThemeIcon');
+    const label = themeMode === 'auto' ? '自動（依台灣時間）' : themeMode === 'light' ? '白天' : '黑夜';
+    if (icon) icon.textContent = themeMode === 'auto' ? '◐' : themeMode === 'light' ? '☀' : '☾';
+    $('cardThemeButton')?.setAttribute('aria-label', `外觀設定，目前：${label}`);
+    $('cardThemeButton')?.setAttribute('title', `外觀：${label}`);
+    document.querySelectorAll('[data-card-theme-mode]').forEach((button) => {
+      const selected = button.getAttribute('data-card-theme-mode') === themeMode;
+      button.classList.toggle('is-selected', selected);
+      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    });
+  }
+
+  function initTheme() {
+    themeMode = 'auto';
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'auto' || saved === 'light' || saved === 'dark') themeMode = saved;
+    } catch {
+      themeMode = 'auto';
+    }
+    paintTheme();
+  }
+
+  function setThemeMode(mode) {
+    if (mode !== 'auto' && mode !== 'light' && mode !== 'dark') return;
+    themeMode = mode;
+    try {
+      localStorage.setItem(THEME_KEY, mode);
+    } catch {
+      /* 無法儲存時仍套用本次 */
+    }
+    paintTheme();
+    closeDialog($('cardTheme'));
+    showToast(
+      mode === 'auto'
+        ? '外觀：自動（依台灣時間）'
+        : mode === 'light'
+          ? '外觀：白天'
+          : '外觀：黑夜',
+    );
+  }
+
+  function bindTheme() {
+    $('cardThemeButton')?.addEventListener('click', () => {
+      paintTheme();
+      openDialog($('cardTheme'));
+    });
+    document.querySelectorAll('[data-card-theme-mode]').forEach((button) => {
+      button.addEventListener('click', () => setThemeMode(button.getAttribute('data-card-theme-mode') || 'auto'));
+    });
+    window.clearInterval(themeTimer);
+    themeTimer = window.setInterval(() => {
+      if (themeMode === 'auto' && document.visibilityState === 'visible') paintTheme();
+    }, 60000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') paintTheme();
+    });
+  }
+
   /* ---------------------------------------------------------------- init */
 
   function bindDialogs() {
@@ -2315,11 +2406,13 @@
     if (!window.MellowEngagement?.enabled) {
       /* 本機預覽仍可用；正式站會由 engagement 建立 visitor */
     }
+    initTheme();
     buildEngine();
     readStateFromUrl();
     populateSearchOptions();
     bindCardGestures();
     bindChrome();
+    bindTheme();
     bindDialogs();
     bindDetails();
     bindGallery();
