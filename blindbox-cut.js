@@ -1,5 +1,5 @@
 /* 每日驚喜盒的共用開盒元件。
-   拖曳時是 3D 盒，快速劃過才會切割；切割後由 caller 呼叫 server，再開盒。
+   拖曳可看 3D，點一下自動拆開；拆開後由 caller 呼叫 server。
    正式站一律以 server 回傳的盒子與優惠為準。 */
 (function () {
   'use strict';
@@ -12,7 +12,7 @@
     <span class="mellow-box__seal" aria-hidden="true">M</span>
     <span class="mellow-box__front-title">Daily Surprise</span>
     <span class="mellow-box__front-zh">每日驚喜盒</span>
-    <span class="mellow-box__front-foot">Slash to unwrap</span>
+    <span class="mellow-box__front-foot">Tap to unwrap</span>
     <i class="mellow-box__foil"></i>
     <i class="mellow-box__glare"></i>
   `;
@@ -33,7 +33,7 @@
       root.setAttribute('role', 'button');
       root.setAttribute(
         'aria-label',
-        options.label || '每日驚喜盒：拖曳可看立體，快速劃過即可拆開。',
+        options.label || '每日驚喜盒：拖曳可看立體，點一下即可拆開。',
       );
     }
     root.dataset.state = 'sealed';
@@ -61,6 +61,14 @@
                 <i class="mellow-box__foil mellow-box__foil--edge"></i>
               </div>
               <div class="mellow-box__face mellow-box__face--bottom" aria-hidden="true"></div>
+              <div class="mellow-box__core" aria-hidden="true">
+                <i class="mellow-box__core-face mellow-box__core-face--front"></i>
+                <i class="mellow-box__core-face mellow-box__core-face--back"></i>
+                <i class="mellow-box__core-face mellow-box__core-face--right"></i>
+                <i class="mellow-box__core-face mellow-box__core-face--left"></i>
+                <i class="mellow-box__core-face mellow-box__core-face--top"></i>
+                <i class="mellow-box__core-face mellow-box__core-face--bottom"></i>
+              </div>
             </div>
           </div>
         </div>
@@ -72,47 +80,17 @@
         <div class="mellow-box__burst" aria-hidden="true">${rays}</div>
         <div class="mellow-box__flash" aria-hidden="true"></div>
       </div>
-      <svg class="mellow-box__trail" viewBox="0 0 1000 1280" preserveAspectRatio="none" aria-hidden="true">
-        <path class="trail-shadow"></path>
-        <path class="trail-core"></path>
-      </svg>
     `;
 
-    const trailShadow = root.querySelector('.trail-shadow');
-    const trailCore = root.querySelector('.trail-core');
     const onCut = typeof options.onCut === 'function' ? options.onCut : null;
     const onOpened = typeof options.onOpened === 'function' ? options.onOpened : null;
     const onError = typeof options.onError === 'function' ? options.onError : null;
-    const onCutStart = typeof options.onCutStart === 'function' ? options.onCutStart : null;
-    const onCutCancel = typeof options.onCutCancel === 'function' ? options.onCutCancel : null;
 
     let state = 'sealed';
     let pointer = null;
     let cutPromise = null;
-    let trailTimer = 0;
     let errorTimer = 0;
     let destroyed = false;
-
-    const setTrail = (points) => {
-      if (!points?.length) {
-        trailShadow.setAttribute('d', '');
-        trailCore.setAttribute('d', '');
-        return;
-      }
-      const d = points
-        .map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
-        .join(' ');
-      trailShadow.setAttribute('d', d);
-      trailCore.setAttribute('d', d);
-    };
-
-    const clearTrail = () => {
-      root.classList.remove('is-slashing');
-      window.clearTimeout(trailTimer);
-      trailTimer = window.setTimeout(() => {
-        if (!root.classList.contains('is-cut')) setTrail([]);
-      }, 180);
-    };
 
     const resetTilt = () => {
       root.classList.remove('is-dragging');
@@ -140,11 +118,10 @@
     };
 
     const restore = () => {
-      root.classList.remove('is-cut', 'is-opening', 'is-open', 'is-dragging', 'is-slashing');
+      root.classList.remove('is-cut', 'is-opening', 'is-open', 'is-dragging');
       root.dataset.state = 'sealed';
       state = 'sealed';
       cutPromise = null;
-      setTrail([]);
       resetTilt();
       for (const name of [
         '--cut-angle',
@@ -180,9 +157,8 @@
       state = 'cutting';
       root.dataset.state = 'cutting';
       pointer = null;
-      root.classList.remove('is-dragging', 'is-slashing');
+      root.classList.remove('is-dragging');
       root.classList.add('is-cut');
-      clearTrail();
       setCutGeometry(Number.isFinite(angle) ? angle : 0, rect);
       const startedAt = performance.now();
       window.setTimeout(() => {
@@ -221,42 +197,13 @@
       } catch {
         /* 可能已自動釋放 */
       }
-      clearTrail();
       if (cancelled || state !== 'sealed') {
-        if (onCutCancel) {
-          try {
-            onCutCancel({ reason: 'pointer_cancel', progressRatio: 0 });
-          } catch {
-            /* 追蹤不影響收合 */
-          }
-        }
         resetTilt();
         return;
       }
-      const dx = event.clientX - current.startX;
-      const dy = event.clientY - current.startY;
-      const duration = Math.max(1, performance.now() - current.startTime);
-      const distance = Math.hypot(dx, dy);
-      const speed = current.pathLength / duration;
-      const enough = distance >= Math.max(104, current.rect.width * 0.42) || current.pathLength >= current.rect.width * 0.66;
-      if (enough && duration <= 820 && speed >= 0.34) {
-        const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
-        triggerCut(angle);
-        return;
-      }
-      if (onCutCancel) {
-        try {
-          onCutCancel({
-            reason: cancelled ? 'pointer_cancel' : 'released_early',
-            progressRatio: Number(
-              Math.min(1, Math.max(distance / (current.rect.width * 0.75), current.pathLength / (current.rect.width * 1.2))).toFixed(3),
-            ),
-          });
-        } catch {
-          /* 追蹤不影響收合 */
-        }
-      }
+      const moved = Math.hypot(event.clientX - current.startX, event.clientY - current.startY) > 10;
       resetTilt();
+      if (!moved) triggerCut(20);
     };
 
     const onPointerDown = (event) => {
@@ -269,47 +216,23 @@
         id: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        lastX: event.clientX,
-        lastY: event.clientY,
-        startTime: performance.now(),
-        lastTime: performance.now(),
-        pathLength: 0,
         rect,
-        points: [],
       };
-      root.classList.add('is-dragging', 'is-slashing');
-      if (onCutStart) {
-        try {
-          onCutStart({});
-        } catch {
-          /* 追蹤不影響拖曳 */
-        }
-      }
+      root.classList.add('is-dragging');
       try {
         root.setPointerCapture?.(event.pointerId);
       } catch {
         /* 沒有 pointer capture 仍可拖曳 */
       }
       root.style.setProperty('--effect-intensity', '0.95');
-      const x = clamp(((event.clientX - rect.left) / rect.width) * 1000, 0, 1000);
-      const y = clamp(((event.clientY - rect.top) / rect.height) * 1280, 0, 1280);
-      pointer.points.push({ x, y });
-      setTrail(pointer.points);
     };
 
     const onPointerMove = (event) => {
       if (!pointer || event.pointerId !== pointer.id || state !== 'sealed') return;
       event.preventDefault();
       event.stopPropagation();
-      const now = performance.now();
       const dx = event.clientX - pointer.startX;
       const dy = event.clientY - pointer.startY;
-      const stepX = event.clientX - pointer.lastX;
-      const stepY = event.clientY - pointer.lastY;
-      pointer.pathLength += Math.hypot(stepX, stepY);
-      pointer.lastX = event.clientX;
-      pointer.lastY = event.clientY;
-      pointer.lastTime = now;
       const rx = clamp(-13 - (dy / pointer.rect.height) * 31, -36, 26);
       const ry = clamp((dx / pointer.rect.width) * 40, -38, 38);
       root.style.setProperty('--rx', `${rx.toFixed(2)}deg`);
@@ -319,14 +242,6 @@
       root.style.setProperty('--pointer-x', `${px.toFixed(1)}%`);
       root.style.setProperty('--pointer-y', `${py.toFixed(1)}%`);
       root.style.setProperty('--effect-intensity', '0.95');
-      const x = clamp(((event.clientX - pointer.rect.left) / pointer.rect.width) * 1000, -80, 1080);
-      const y = clamp(((event.clientY - pointer.rect.top) / pointer.rect.height) * 1280, -80, 1360);
-      const lastPoint = pointer.points[pointer.points.length - 1];
-      if (!lastPoint || Math.hypot(x - lastPoint.x, y - lastPoint.y) >= 8) {
-        pointer.points.push({ x, y });
-        if (pointer.points.length > 80) pointer.points.shift();
-        setTrail(pointer.points);
-      }
     };
 
     const onPointerUp = (event) => finishPointer(event, false);
@@ -344,16 +259,8 @@
       root.addEventListener('pointercancel', onPointerCancel);
       root.addEventListener('lostpointercapture', (event) => {
         if (pointer && event.pointerId === pointer.id) {
-          if (onCutCancel) {
-            try {
-              onCutCancel({ reason: 'pointer_cancel', progressRatio: 0 });
-            } catch {
-              /* 追蹤不影響收合 */
-            }
-          }
           pointer = null;
           root.classList.remove('is-dragging');
-          clearTrail();
           resetTilt();
         }
       });
@@ -376,7 +283,6 @@
         root.removeEventListener('pointerup', onPointerUp);
         root.removeEventListener('pointercancel', onPointerCancel);
         root.removeEventListener('keydown', onKeyDown);
-        window.clearTimeout(trailTimer);
         window.clearTimeout(errorTimer);
       },
     };

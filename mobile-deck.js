@@ -861,7 +861,7 @@
             {
               class: 'btn btn--cart mcard-buybtn',
               type: 'button',
-              disabled: soldOut || !interactive,
+              disabled: soldOut,
               onclick: interactive ? () => openQuickAdd(sku, 'cart') : undefined,
             },
             soldOut ? '已售完' : '加入購物車',
@@ -871,7 +871,7 @@
             {
               class: 'btn btn--primary mcard-buybtn mcard-buybtn--direct',
               type: 'button',
-              disabled: soldOut || !interactive,
+              disabled: soldOut,
               onclick: interactive ? () => openQuickAdd(sku, 'checkout') : undefined,
             },
             '直接購買',
@@ -976,7 +976,7 @@
           h(
             'p',
             { class: 'mcard-box__hint' },
-            preview ? '有機會在卡片之間遇到這盒' : '拖曳看立體・快速劃過拆開',
+            preview ? '有機會在卡片之間遇到這盒' : '拖曳看立體・點一下拆開',
           ),
           h(
             'p',
@@ -992,11 +992,7 @@
     if (!window.MellowBlindBox) return null;
     return window.MellowBlindBox.create({
       theme: 'card',
-      label: '每日驚喜盒：拖曳可看立體，快速劃過即可拆開。',
-      onCutStart: () => track('blind_box_cut_start', {}),
-      onCutCancel: ({ reason, progressRatio }) => {
-        track('blind_box_cut_cancel', { cancelReason: reason, progressRatio });
-      },
+      label: '每日驚喜盒：拖曳可看立體，點一下即可拆開。',
       onCut: async () => {
         track('blind_box_cut_complete', { progressRatio: 1 });
         return claimAndOpenCardBox();
@@ -1134,7 +1130,7 @@
     cardMain.classList.add('mcard-card--box');
     cardMain.setAttribute(
       'aria-label',
-      '每日驚喜盒：拖曳可看立體，快速劃過即可拆開，拆開後會變成這款商品的優惠卡。',
+      '每日驚喜盒：拖曳可看立體，點一下即可拆開，拆開後會變成這款商品的優惠卡。',
     );
   }
 
@@ -1211,7 +1207,7 @@
       window.clearTimeout(impressionTimer);
       impressionDone = true;
       impressionSku = '';
-      announce('每日驚喜盒。拖曳可看立體，快速劃過即可拆開。');
+      announce('每日驚喜盒。拖曳可看立體，點一下即可拆開。');
       return;
     }
     const product = currentProduct();
