@@ -49,11 +49,16 @@
   let detailCache = new Map();
   let detailPromises = new Map();
   let detailsSku = '';
+  const coverCache = new Map();
+  const warmedAssets = new Set();
+  const COVER_CACHE_LIMIT = 12;
+  const CARD_FLIGHT_MS = 320;
   let cardImages = [];
   let cardImageIndex = 0;
   let cardImageSku = '';
   let cardIncomingSku = '';
   let cardIncomingDirection = '';
+  let coverPrefetchRun = 0;
   let incomingHideTimer = 0;
   let imageDrag = null;
   let galleryImages = [];
@@ -558,15 +563,111 @@
     return [{ image: product.image, alt: product.imageAlt || product.name }];
   }
 
+  /**
+   * 下一張卡片的封面一定要在換卡前就完成下載與解碼。
+   * 只靠 <img> 的 eager/lazy 屬性，換卡那一刻才開始解碼，慢速網路下就會先看到空白底。
+   * 這裡保留少量已解碼的 Image 物件（不是 DOM），並限制快取數量避免手機佔用過多記憶體。
+   */
+  function preloadCover(sku, { priority = 'auto' } = {}) {
+    const key = cleanSku(sku);
+    const product = bySku.get(key)?.item;
+    if (!product?.image) return Promise.resolve(null);
+    const cached = coverCache.get(key);
+    if (cached?.src === product.image) return cached.promise;
+
+    const image = new Image();
+    image.decoding = 'async';
+    try {
+      image.fetchPriority = priority;
+    } catch {
+      /* 舊版瀏覽器只看 loading，不影響功能 */
+    }
+    const state = { src: product.image, image, status: 'loading', promise: null };
+    state.promise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        state.status = ok ? 'ready' : 'error';
+        resolve(ok ? image : null);
+      };
+      image.onload = () => {
+        if (typeof image.decode === 'function') {
+          image.decode().then(() => finish(true), () => finish(true));
+        } else {
+          finish(true);
+        }
+      };
+      image.onerror = () => finish(false);
+      image.src = product.image;
+    });
+    coverCache.set(key, state);
+    while (coverCache.size > COVER_CACHE_LIMIT) {
+      const oldest = coverCache.keys().next().value;
+      if (oldest === key || oldest === cardImageSku || oldest === cardIncomingSku) break;
+      coverCache.delete(oldest);
+    }
+    return state.promise;
+  }
+
+  function prefetchNearbyCovers() {
+    if (!currentSku) return;
+    const runId = (coverPrefetchRun += 1);
+    const keys = [];
+    keys.push(currentSku);
+    for (let index = timelineIndex + 1; index < timeline.length && keys.length < 6; index += 1) {
+      keys.push(timeline[index]);
+    }
+    if (peekSku && keys.length < 6) keys.push(peekSku);
+    for (let index = timelineIndex - 1; index >= 0 && keys.length < 8; index -= 1) {
+      keys.push(timeline[index]);
+    }
+    let position = 0;
+    const run = () => {
+      if (runId !== coverPrefetchRun || position >= keys.length) return;
+      const sku = keys[position];
+      position += 1;
+      preloadCover(sku, { priority: position < 3 ? 'high' : 'low' });
+      window.setTimeout(run, position < 3 ? 0 : 80);
+    };
+    window.setTimeout(run, 140);
+  }
+
+  function warmGalleryAssets(detail, limit = 3) {
+    for (const src of (detail?.images || []).slice(1, limit)) {
+      if (!src || warmedAssets.has(src)) continue;
+      warmedAssets.add(src);
+      if (warmedAssets.size > 48) {
+        const oldest = warmedAssets.values().next().value;
+        if (oldest) warmedAssets.delete(oldest);
+      }
+      const image = new Image();
+      image.decoding = 'async';
+      try {
+        image.fetchPriority = 'low';
+      } catch {
+        /* ignore */
+      }
+      image.src = src;
+    }
+  }
+
   function cardImageElement(product, entry, index) {
     return h('img', {
       class: 'mcard-card__image',
       src: entry.image,
+      'data-src': entry.image,
       alt: entry.alt || product.name,
-      loading: index === 0 ? 'eager' : 'lazy',
+      loading: index < 3 ? 'eager' : 'lazy',
       decoding: 'async',
+      fetchpriority: index === 0 ? 'high' : 'auto',
       onerror: (event) => {
         const img = event.currentTarget;
+        if (img && !img.dataset.retried) {
+          img.dataset.retried = '1';
+          img.src = `${entry.image}${entry.image.includes('?') ? '&' : '?'}retry=1`;
+          return;
+        }
         const media = img?.closest('.mcard-card__media');
         img?.remove();
         if (media && !media.querySelector('.mcard-card__image-fallback')) {
@@ -715,6 +816,7 @@
     );
     bindImageCarousel();
     prefetchCardDetail(sku);
+    prefetchNearbyCovers();
   }
 
   function renderIncomingCard(product) {
@@ -966,10 +1068,18 @@
     }
     cardImages = images;
     cardImageIndex = clamp(cardImageIndex, 0, images.length - 1);
+    warmGalleryAssets(detail);
     const track = cardMain?.querySelector('[data-card-track]');
     if (track) {
+      const existing = [...track.querySelectorAll('.mcard-card__image')];
+      const nextNodes = images.map((entry, index) => {
+        const previous = existing[index];
+        // 只保留 URL 相同的既有節點。First paint 已載入的封面不因詳情 JSON 回來而被換掉。
+        if (previous && previous.dataset.src === entry.image) return previous;
+        return cardImageElement(product, entry, index);
+      });
       track.style.transition = 'none';
-      track.replaceChildren(...images.map((entry, index) => cardImageElement(product, entry, index)));
+      track.replaceChildren(...nextNodes);
       track.style.transform = `translate3d(${-cardImageIndex * 100}%, 0, 0)`;
       window.requestAnimationFrame(() => {
         track.style.transition = '';
@@ -1151,7 +1261,7 @@
     cardIncoming.classList.remove('is-flying');
     cardIncoming.classList.add('is-snapping');
     cardIncoming.style.transform = restIncomingTransform(cardIncomingDirection || 'right');
-    incomingHideTimer = window.setTimeout(finish, 260);
+    incomingHideTimer = window.setTimeout(finish, CARD_FLIGHT_MS);
   }
 
   function prepareIncoming(direction, { force = false } = {}) {
@@ -1177,6 +1287,7 @@
     window.clearTimeout(incomingHideTimer);
     cardIncomingSku = cleanSku(candidate);
     cardIncomingDirection = direction;
+    preloadCover(candidate, { priority: 'high' });
     renderIncomingCard(entry.item);
     cardIncoming.hidden = false;
     cardIncoming.classList.remove('is-snapping', 'is-flying');
@@ -1193,13 +1304,13 @@
     cardMain.classList.add('is-snapping');
     cardMain.style.transform = '';
     cardMain.style.opacity = '';
-    window.setTimeout(() => cardMain.classList.remove('is-snapping'), 280);
+    window.setTimeout(() => cardMain.classList.remove('is-snapping'), 320);
     if (cardIncoming && !cardIncoming.hidden) {
       cardIncoming.classList.remove('is-flying');
       cardIncoming.classList.add('is-snapping');
       cardIncoming.style.transform = restIncomingTransform(cardIncomingDirection || 'right');
       window.clearTimeout(incomingHideTimer);
-      incomingHideTimer = window.setTimeout(() => hideIncoming(true), 260);
+      incomingHideTimer = window.setTimeout(() => hideIncoming(true), CARD_FLIGHT_MS);
     }
   }
 
@@ -1243,7 +1354,7 @@
       animating = false;
       if (direction === 'right') goNext({ source });
       else goPrev({ source });
-    }, 260);
+    }, CARD_FLIGHT_MS);
     return true;
   }
 
@@ -1482,8 +1593,10 @@
     if (detailCache.has(key)) return detailCache.get(key);
     if (detailPromises.has(key)) return detailPromises.get(key);
     const promise = (async () => {
-      const res = await fetch(`/catalog/${encodeURIComponent(key)}.json`, {
-        cache: 'no-store',
+      const url = `/catalog/${encodeURIComponent(key)}.json${catalog.version ? `?v=${encodeURIComponent(catalog.version)}` : ''}`;
+      const res = await fetch(url, {
+        // 詳情 JSON 只跟著 catalog version 更新；不再每次 no-store 重抓、拖慢封面 hydrate。
+        cache: 'force-cache',
         credentials: 'same-origin',
       });
       const data = await res.json().catch(() => null);
@@ -1622,6 +1735,7 @@
       ? detail.images.map((src, index) => ({ image: src, alt: detail.altTexts?.[index] || summary.name }))
       : [{ image: summary.image, alt: summary.imageAlt || summary.name }];
     galleryIndex = clamp(Number(requestedIndex) || 0, 0, Math.max(0, galleryImages.length - 1));
+    if (detail) warmGalleryAssets(detail);
     renderGallery();
     openDialog($('cardGallery'));
     track('mobile_card_gallery_open', { sku: key });
