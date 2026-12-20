@@ -2,7 +2,7 @@
         <strong>${k(t.typeLabel||`售後`)}：${k(t.label||t.decisionLabel||`處理中`)}</strong>
         ${l.join(``)}
         ${s}
-      </div>`}function z(e){let t=(e.items||[]).map(e=>`${k(e.name)}${e.size?`（尺寸 ${k(e.size)}）`:``}${e.shape?`（甲型 ${k(e.shape)}）`:``}×${k(e.qty)}`).join(`、`),n=(e.timeline||[]).map(e=>`<li>${k(e.label||e.status)}${e.remark?`<span class="os-remark">${k(e.remark)}</span>`:``}<time>${k(j(e.at))}</time></li>`).join(``);return`<section class="os-card-order">
+      </div>`}function z(e){let t=(e.items||[]).map(e=>`${k(e.name)}${e.size?`（尺寸 ${k(e.size)}）`:``}${e.shape?`（甲型 ${k(e.shape)}）`:``}×${k(e.qty)}`).join(`、`),n=(e.timeline||[]).map(e=>`<li>${k(e.label||e.status)}${e.remark?`<span class="os-remark">${k(e.remark)}</span>`:``}<time>${k(j(e.at))}</time></li>`).join(``),r=e.payMode===`paypal`?e.paymentStatus===`paid`?`PayPal 已付款`:e.paymentStatus===`refunded`?`PayPal 已退款`:e.paymentStatus===`partially_refunded`?`PayPal 部分退款`:`PayPal`:e.paid?`取貨付款`:`取貨時付款`;return`<section class="os-card-order">
         <div class="os-head">
           <span class="os-no">${k(e.intakeNo)}</span>
           <span class="os-badge os-badge--${M(e.status)}">${k(e.statusLabel||e.status)}</span>
@@ -12,7 +12,8 @@
           <dt>登記時間</dt><dd>${k(j(e.createdAt))}</dd>
           <dt>取件門市</dt><dd>${k((e.pickupPlatform===`fami`?`全家 `:`7-11 `)+(e.pickupStore||``))}</dd>
           <dt>商品</dt><dd>${t||`—`}</dd>
-          <dt>金額</dt><dd>${k(A(e.totalTwdCents))}（取貨時付款）</dd>
+          <dt>金額</dt><dd>${k(A(e.totalTwdCents))}（${k(r)}）</dd>
+          ${e.couponDiscountTwdCents?`<dt>優惠券折抵</dt><dd>−${k(A(e.couponDiscountTwdCents))}</dd>`:``}
           ${e.tracking?`<dt>寄件編號</dt><dd>${k(e.tracking)}</dd>`:``}
         </dl>
         ${R(e)}
