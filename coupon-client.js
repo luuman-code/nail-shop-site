@@ -11,19 +11,6 @@
 
   const cleanSku = (sku) => String(sku || '').trim().toUpperCase();
   const nowMs = () => Date.now();
-  const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
-  async function waitForIdentity() {
-    const ready = window.MellowEngagement?.ready;
-    if (ready && typeof ready.then === 'function') {
-      try {
-        await Promise.race([ready, wait(4500)]);
-      } catch {}
-    } else if (window.MellowEngagement === undefined) {
-      await wait(350);
-    }
-  }
-
   async function requestState() {
     const res = await fetch(`${apiBase}/api/public/coupons/state`, {
       credentials: 'include',
@@ -50,11 +37,21 @@
           document.dispatchEvent(new CustomEvent('mellow:coupons', { detail: current }));
           return current;
         }
-        await waitForIdentity();
+        const initialVisitor = String(window.MellowEngagement?.visitorId || '');
         const data = await requestState();
         current = data;
         updateBadges();
         document.dispatchEvent(new CustomEvent('mellow:coupons', { detail: current }));
+        // 先用本機 visitor 立刻取券；若背景 visits API 把訪客合併成另一個 ID，
+        // 再補一次 refresh，不讓第一批券／盒子被 identity 的裝置指紋計算拖住。
+        if (initialVisitor) {
+          Promise.resolve(window.MellowEngagement?.ready)
+            .then(() => {
+              const after = String(window.MellowEngagement?.visitorId || '');
+              if (after && after !== initialVisitor) window.setTimeout(() => refresh(), 0);
+            })
+            .catch(() => {});
+        }
         return current;
       } catch (error) {
         current = null;
