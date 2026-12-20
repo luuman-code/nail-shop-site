@@ -21,6 +21,8 @@
     return Number.isFinite(n) ? `NT$${new Intl.NumberFormat('zh-TW').format(Math.round(n))}` : '';
   };
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+  const CARD_BOX = '__mellow_card_box__';
+  const isBoxEntry = (value) => value === CARD_BOX;
   const h = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
     for (const [key, value] of Object.entries(props)) {
@@ -33,6 +35,19 @@
       node.append(child.nodeType ? child : document.createTextNode(String(child)));
     }
     return node;
+  };
+  const svgIcon = (viewBox, pathData, className, size = 18, fill = '') => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', viewBox);
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    if (className) svg.setAttribute('class', className);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', pathData);
+    if (fill) path.setAttribute('fill', fill);
+    svg.append(path);
+    return svg;
   };
 
   let catalog = JSON.parse(catalogEl.textContent || '{}');
@@ -64,6 +79,13 @@
   let galleryImages = [];
   let galleryIndex = 0;
   let quickProduct = null;
+  let quickMode = 'cart';
+  let revealedCoupon = null;
+  let cardBoxSpawned = false;
+  let cardBoxAttempted = false;
+  let cardBoxController = null;
+  let cardBoxIssueKey = '';
+  let cardBoxClaimedId = '';
   let searchDraft = null;
   let aiQuota = null;
   let aiLoading = false;
@@ -302,7 +324,7 @@
         }),
       );
     }
-    if (currentSku) params.set('card', currentSku);
+    if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
     const incoming = new URLSearchParams(location.search);
     for (const key of [
       'utm_source',
@@ -428,9 +450,11 @@
     timelineIndex = Math.max(0, timeline.indexOf(nextCurrent));
     currentSku = nextCurrent;
     computePeek();
+    window.setTimeout(() => maybeSpawnCardBox(), 0);
   }
 
   function currentEntry() {
+    if (isBoxEntry(currentSku)) return null;
     return bySku.get(cleanSku(currentSku)) || null;
   }
 
@@ -440,7 +464,8 @@
 
   function goNext({ source = 'button' } = {}) {
     if (!filtered.length || animating) return false;
-    const fromSku = currentSku;
+    if (currentCardBoxBusy()) return false;
+    const fromSku = isBoxEntry(currentSku) ? '' : currentSku;
     const beforeLength = timeline.length;
     if (timelineIndex < timeline.length - 1) {
       timelineIndex += 1;
@@ -461,10 +486,10 @@
     renderState();
     if (source === 'swipe') {
       track('mobile_card_swipe', {
-        sku: currentSku,
+        sku: isBoxEntry(currentSku) ? '' : currentSku,
         direction: 'right',
         fromSku,
-        toSku: currentSku,
+        toSku: isBoxEntry(currentSku) ? '' : currentSku,
         historyIndex: timelineIndex,
         filterCount: activeFilterCount(state),
       });
@@ -477,22 +502,23 @@
 
   function goPrev({ source = 'button' } = {}) {
     if (!filtered.length || animating) return false;
+    if (currentCardBoxBusy()) return false;
     if (timelineIndex <= 0) {
       showToast('這裡還沒有上一款');
       snapBack();
       return false;
     }
-    const fromSku = currentSku;
+    const fromSku = isBoxEntry(currentSku) ? '' : currentSku;
     timelineIndex -= 1;
     currentSku = timeline[timelineIndex];
     computePeek();
     renderState();
     if (source === 'swipe') {
       track('mobile_card_swipe', {
-        sku: currentSku,
+        sku: isBoxEntry(currentSku) ? '' : currentSku,
         direction: 'left',
         fromSku,
-        toSku: currentSku,
+        toSku: isBoxEntry(currentSku) ? '' : currentSku,
         historyIndex: timelineIndex,
         filterCount: activeFilterCount(state),
       });
@@ -502,7 +528,8 @@
 
   function goNew() {
     if (!filtered.length || animating) return;
-    const fromSku = currentSku;
+    if (currentCardBoxBusy()) return;
+    const fromSku = isBoxEntry(currentSku) ? '' : currentSku;
     const next = pickRandomSku(new Set([...timeline.slice(-5), currentSku].filter(Boolean)));
     if (!next) {
       showToast('目前沒有其他可探索的款式');
@@ -533,14 +560,37 @@
 
   function resetCardVisual() {
     if (!cardMain) return;
-    cardMain.classList.remove('is-dragging', 'is-snapping', 'is-flying', 'is-favorited');
+    cardMain.classList.remove(
+      'is-dragging',
+      'is-snapping',
+      'is-flying',
+      'is-favorited',
+      'mcard-card--box-revealed',
+    );
     cardMain.style.transform = '';
     cardMain.style.opacity = '';
     cardMain.style.transition = '';
+    cardMain.style.removeProperty('--card-pointer-x');
+    cardMain.style.removeProperty('--card-pointer-y');
   }
 
   function favoriteState(sku) {
     return Boolean(library()?.isFavorite?.(sku));
+  }
+
+  function couponForSku(sku) {
+    const stateCoupon = window.MellowCoupons?.bestForSku?.(sku) || null;
+    if (stateCoupon) return stateCoupon;
+    const coupon = revealedCoupon;
+    if (
+      coupon &&
+      cleanSku(coupon.sku) === cleanSku(sku) &&
+      (coupon.status === 'active' || coupon.status === 'restored') &&
+      (!coupon.expiresAt || Date.parse(coupon.expiresAt) > Date.now())
+    ) {
+      return coupon;
+    }
+    return null;
   }
 
   function productImageEntries(product, detail) {
@@ -601,16 +651,16 @@
   }
 
   function prefetchNearbyCovers() {
-    if (!currentSku) return;
+    if (!currentSku || isBoxEntry(currentSku)) return;
     const runId = (coverPrefetchRun += 1);
     const keys = [];
     keys.push(currentSku);
     for (let index = timelineIndex + 1; index < timeline.length && keys.length < 6; index += 1) {
-      keys.push(timeline[index]);
+      if (!isBoxEntry(timeline[index])) keys.push(timeline[index]);
     }
-    if (peekSku && keys.length < 6) keys.push(peekSku);
+    if (peekSku && !isBoxEntry(peekSku) && keys.length < 6) keys.push(peekSku);
     for (let index = timelineIndex - 1; index >= 0 && keys.length < 8; index -= 1) {
-      keys.push(timeline[index]);
+      if (!isBoxEntry(timeline[index])) keys.push(timeline[index]);
     }
     let position = 0;
     const run = () => {
@@ -671,7 +721,29 @@
     const sku = product.sku;
     const favorite = favoriteState(sku);
     const soldOut = product.availability === 'sold_out' || !product.sellable;
-    const favoriteLabel = favorite ? '已收藏' : '收藏';
+    const coupon = couponForSku(sku);
+    const finalCents = coupon ? coupon.finalPriceTwdCents : Math.round(product.priceTwd * 100);
+    const listCents = coupon ? coupon.listPriceTwdCents : Math.round(product.priceTwd * 100);
+    const favoriteButton = h(
+      'button',
+      {
+        class: `like-btn mcard-title-action mcard-title-action--fav${favorite ? ' is-favorited' : ''}`,
+        type: 'button',
+        id: interactive ? 'cardFavorite' : undefined,
+        disabled: !interactive,
+        'data-favorite-sku': interactive ? sku : undefined,
+        'data-favorite-source': interactive ? 'mobile_card' : undefined,
+        'data-favorite-name': interactive ? product.name : undefined,
+        'aria-pressed': favorite ? 'true' : 'false',
+        'aria-label': favorite ? `已收藏 ${product.name}` : `收藏 ${product.name}`,
+        title: favorite ? '已收藏' : '收藏',
+      },
+      svgIcon(
+        '0 0 24 24',
+        'M12 21s-7.5-4.6-9.7-9.1C.6 8.2 2.7 4 6.6 4c2 0 3.5 1.1 4.4 2.5C11.9 5.1 13.4 4 15.4 4c3.9 0 6 4.2 4.3 7.9C19.5 16.4 12 21 12 21Z',
+        'like-btn__heart mcard-title-action__heart',
+      ),
+    );
     const imageButton = h(
       'button',
       {
@@ -715,7 +787,45 @@
       h(
         'div',
         { class: 'mcard-card__body' },
-        h('h2', { class: 'mcard-card__name' }, product.name),
+        h(
+          'div',
+          { class: 'mcard-card__title-row' },
+          h('h2', { class: 'mcard-card__name' }, product.name),
+          h(
+            'div',
+            { class: 'mcard-card__title-actions' },
+            favoriteButton,
+            h(
+              'button',
+              {
+                class: 'mcard-title-action mcard-title-action--detail',
+                type: 'button',
+                disabled: !interactive,
+                onclick: interactive ? () => openDetails(sku) : undefined,
+                'aria-label': `查看 ${product.name} 的詳情`,
+              },
+              '詳情',
+            ),
+            h(
+              'button',
+              {
+                class: 'share-btn mcard-title-action mcard-title-action--share',
+                type: 'button',
+                disabled: !interactive,
+                onclick: interactive ? () => shareProduct(sku) : undefined,
+                'aria-label': `分享 ${product.name}`,
+              },
+              svgIcon(
+                '0 0 20 20',
+                'M15.5 12.2a3 3 0 0 0-2.1.9l-4.6-2.6a3.1 3.1 0 0 0 0-1l4.5-2.6a3 3 0 1 0-.9-2l-4.5 2.6a3 3 0 1 0 0 4.9l4.6 2.6a3 3 0 1 0 3-2.8Zm0-9.5a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6ZM5 11a1.3 1.3 0 1 1 0-2.6A1.3 1.3 0 0 1 5 11Zm10.5 5.5a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6Z',
+                'mcard-title-action__share-icon',
+                14,
+                'currentColor',
+              ),
+              '分享',
+            ),
+          ),
+        ),
         h(
           'div',
           { class: 'mcard-card__tags' },
@@ -724,68 +834,327 @@
         h(
           'div',
           { class: 'mcard-card__price-row' },
-          h('span', { class: 'mcard-price' }, formatPrice(product.priceTwd)),
-          h('span', { class: 'mcard-price-note' }, soldOut ? '目前不可購買' : product.availabilityLabel || ''),
+          h(
+            'span',
+            { class: 'mcard-card__price-main' },
+            h('span', { class: 'mcard-price' }, formatPrice(finalCents / 100)),
+            coupon ? h('del', { class: 'mcard-price-old' }, formatPrice(listCents / 100)) : null,
+          ),
+          h(
+            'span',
+            { class: 'mcard-price-note' },
+            coupon ? '已套用驚喜盒折扣' : soldOut ? '目前不可購買' : product.availabilityLabel || '',
+          ),
         ),
+        coupon
+          ? h(
+              'p',
+              { class: 'mcard-coupon-line' },
+              `每日驚喜盒折扣 −${formatPrice((Number(coupon.discountTwdCents) || 0) / 100)}`,
+            )
+          : null,
         h(
           'div',
           { class: 'mcard-card__actions' },
           h(
             'button',
             {
-              class: `mcard-actionbtn mcard-actionbtn--fav mcard-card__fav${favorite ? ' is-favorited' : ''}`,
-              type: 'button',
-              id: interactive ? 'cardFavorite' : undefined,
-              disabled: !interactive,
-              'data-favorite-sku': interactive ? sku : undefined,
-              'data-favorite-source': interactive ? 'mobile_card' : undefined,
-              'data-favorite-name': interactive ? product.name : undefined,
-              'aria-pressed': favorite ? 'true' : 'false',
-              'aria-label': favorite ? `已收藏 ${product.name}` : `收藏 ${product.name}`,
-              title: favorite ? '已收藏' : '收藏',
-            },
-            h('span', { class: 'mcard-actionbtn__icon', 'aria-hidden': 'true' }, favorite ? '♥' : '♡'),
-            h('span', { class: 'mcard-actionbtn__label' }, favoriteLabel),
-          ),
-          h(
-            'button',
-            {
-              class: 'mcard-actionbtn mcard-actionbtn--detail',
-              type: 'button',
-              disabled: !interactive,
-              onclick: interactive ? () => openDetails(sku) : undefined,
-            },
-            '資料',
-          ),
-          h(
-            'button',
-            {
-              class: 'mcard-actionbtn mcard-actionbtn--share',
-              type: 'button',
-              disabled: !interactive,
-              onclick: interactive ? () => shareProduct(sku) : undefined,
-            },
-            '分享',
-          ),
-          h(
-            'button',
-            {
-              class: 'mcard-actionbtn mcard-actionbtn--primary',
+              class: 'btn btn--cart mcard-buybtn',
               type: 'button',
               disabled: soldOut || !interactive,
-              onclick: interactive ? () => openQuickAdd(sku) : undefined,
+              onclick: interactive ? () => openQuickAdd(sku, 'cart') : undefined,
             },
             soldOut ? '已售完' : '加入購物車',
+          ),
+          h(
+            'button',
+            {
+              class: 'btn btn--primary mcard-buybtn mcard-buybtn--direct',
+              type: 'button',
+              disabled: soldOut || !interactive,
+              onclick: interactive ? () => openQuickAdd(sku, 'checkout') : undefined,
+            },
+            '直接購買',
           ),
         ),
       ),
     ];
   }
 
+  /* ---------------------------------------------------------------- card blind box */
+
+  function newCardKey(prefix) {
+    const random = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    return `${prefix}:${random}`;
+  }
+
+  async function postCardCoupon(path, body, key) {
+    const base = window.MellowCoupons?.apiBase;
+    if (!base) throw new Error('優惠 API 暫時無法使用');
+    const res = await fetch(`${base}${path}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Warehouse': '1',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ ...body, requestId: key }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const error = new Error(data.error || `操作失敗（${res.status}）`);
+      error.status = res.status;
+      error.code = data.code || '';
+      throw error;
+    }
+    return data;
+  }
+
+  function canSpawnCardBox() {
+    const couponState = window.MellowCoupons?.state?.();
+    const campaign = couponState?.campaign;
+    if (!campaign?.active) return false;
+    if (Number(couponState.dailyRemaining) <= 0) return false;
+    if (Number(couponState.unopened) >= Number(campaign.maxUnopened || 0)) return false;
+    if (Number(campaign.budgetAvailableTwdCents) <= 0) return false;
+    return true;
+  }
+
+  function maybeSpawnCardBox() {
+    if (!initialized || cardBoxSpawned || cardBoxAttempted) return false;
+    if (!filtered.length || timeline.length < 1) return false;
+    if (!canSpawnCardBox()) return false;
+    if (isBoxEntry(currentSku) || timeline.includes(CARD_BOX)) return false;
+    cardBoxAttempted = true;
+    const rawChance = Number(window.MELLOW_CARD_BOX_CHANCE);
+    const chance = Number.isFinite(rawChance) ? clamp(rawChance, 0, 1) : 0.5;
+    if (!(Math.random() < chance)) return false;
+    const maxOffset = Math.min(8, timeline.length - timelineIndex - 1);
+    if (maxOffset < 1) return false;
+    let offset = Number(window.MELLOW_CARD_BOX_OFFSET);
+    if (!Number.isFinite(offset) || offset < 1) offset = 1 + Math.floor(Math.random() * maxOffset);
+    const position = timelineIndex + clamp(Math.round(offset), 1, maxOffset);
+    timeline.splice(position, 0, CARD_BOX);
+    cardBoxSpawned = true;
+    computePeek();
+    return true;
+  }
+
+  function destroyCardBoxController() {
+    if (!cardBoxController) return;
+    cardBoxController.destroy?.();
+    cardBoxController = null;
+  }
+
+  function currentCardBoxBusy() {
+    if (!isBoxEntry(currentSku) || !cardBoxController) return false;
+    const state = cardBoxController.root?.dataset?.state || '';
+    return state !== 'sealed';
+  }
+
+  function buildBoxCardChildren(controller, { preview = false } = {}) {
+    return [
+      h(
+        'div',
+        { class: 'mcard-box' },
+        h(
+          'div',
+          { class: 'mcard-box__head' },
+          h(
+            'div',
+            {},
+            h('span', { class: 'mcard-box__eyebrow' }, 'Daily Surprise'),
+            h('h2', { class: 'mcard-box__title' }, '每日驚喜盒'),
+          ),
+          h('span', { class: 'mcard-box__chip' }, '特別卡'),
+        ),
+        h('div', { class: 'mcard-box__stage' }, controller?.root || null),
+        h(
+          'div',
+          { class: 'mcard-box__copy' },
+          h(
+            'p',
+            { class: 'mcard-box__hint' },
+            preview ? '有機會在卡片之間遇到這盒' : '拖曳看立體・快速劃過拆開',
+          ),
+          h(
+            'p',
+            { class: 'mcard-box__note' },
+            '拆開後直接變成這款商品的優惠卡，折扣只限這一款。',
+          ),
+        ),
+      ),
+    ];
+  }
+
+  function mountCardBoxController() {
+    if (!window.MellowBlindBox) return null;
+    return window.MellowBlindBox.create({
+      theme: 'card',
+      label: '每日驚喜盒：拖曳可看立體，快速劃過即可拆開。',
+      onCutStart: () => track('blind_box_cut_start', {}),
+      onCutCancel: ({ reason, progressRatio }) => {
+        track('blind_box_cut_cancel', { cancelReason: reason, progressRatio });
+      },
+      onCut: async () => {
+        track('blind_box_cut_complete', { progressRatio: 1 });
+        return claimAndOpenCardBox();
+      },
+      onOpened: (coupon) => {
+        if (coupon) revealCardBoxCoupon(coupon);
+        else {
+          showToast('每日驚喜盒暫時無法拆開，請稍後再試');
+          destroyCardBoxController();
+        }
+      },
+      onError: (error) => {
+        showToast(error?.message || '每日驚喜盒暫時無法拆開');
+        if (error?.status === 409 || error?.status === 404) removeCurrentBoxCard();
+      },
+    });
+  }
+
+  async function claimAndOpenCardBox() {
+    if (!cardBoxIssueKey) cardBoxIssueKey = newCardKey('card-box-issue');
+    if (!cardBoxClaimedId) {
+      const issued = await postCardCoupon(
+        '/api/public/coupons/issue-box',
+        { requestId: cardBoxIssueKey },
+        cardBoxIssueKey,
+      );
+      cardBoxClaimedId = String(issued?.box?.id || '');
+      if (!cardBoxClaimedId) throw new Error('每日驚喜盒暫時無法領取');
+      track('blind_box_claimed', { boxId: cardBoxClaimedId, dailyCount: Number(issued?.dailyUsed) || 0 });
+    }
+    const openKey = newCardKey('card-box-open');
+    const opened = await postCardCoupon(
+      '/api/public/coupons/open-box',
+      { boxId: cardBoxClaimedId, requestId: openKey },
+      openKey,
+    );
+    const coupon = opened?.coupon;
+    if (!coupon) throw new Error('每日驚喜盒沒有回傳優惠');
+    const boxId = cardBoxClaimedId;
+    revealedCoupon = coupon;
+    track('blind_box_opened', {
+      sku: coupon.sku,
+      boxId,
+      couponId: coupon.id,
+      discountValue: coupon.discountTwdCents,
+      expiresAt: coupon.expiresAt,
+    });
+    cardBoxIssueKey = '';
+    cardBoxClaimedId = '';
+    try {
+      await Promise.race([
+        Promise.resolve(window.MellowCoupons?.refresh?.()),
+        new Promise((resolve) => window.setTimeout(resolve, 5000)),
+      ]);
+    } catch {
+      /* 已拿到 server 回傳的券，仍先顯示折扣 */
+    }
+    return coupon;
+  }
+
+  function replaceCardBoxWithSku(sku) {
+    const boxIndex = timeline.indexOf(CARD_BOX);
+    if (boxIndex < 0) return;
+    const existingIndex = timeline.indexOf(sku);
+    let target = boxIndex;
+    if (existingIndex >= 0 && existingIndex !== boxIndex) {
+      timeline.splice(existingIndex, 1);
+      target = existingIndex < boxIndex ? boxIndex - 1 : boxIndex;
+    }
+    timeline[target] = sku;
+    timelineIndex = target;
+    currentSku = sku;
+    computePeek();
+  }
+
+  function revealCardBoxCoupon(coupon) {
+    const sku = cleanSku(coupon.sku);
+    if (!sku || !bySku.has(sku)) {
+      showToast('已拆開每日驚喜盒，請到「我的優惠」查看');
+      removeCurrentBoxCard();
+      return;
+    }
+    revealedCoupon = coupon;
+    replaceCardBoxWithSku(sku);
+    destroyCardBoxController();
+    renderState();
+    if (cardMain) {
+      cardMain.classList.remove('mcard-card--box-revealed');
+      void cardMain.offsetWidth;
+      cardMain.classList.add('mcard-card--box-revealed');
+      window.setTimeout(() => cardMain.classList.remove('mcard-card--box-revealed'), 900);
+    }
+    track('coupon_view', {
+      sku,
+      couponId: coupon.id,
+      couponStatus: coupon.status,
+      expiresAt: coupon.expiresAt,
+      source: 'mobile_card_box',
+    });
+    showToast(`每日驚喜盒已拆開：${formatPrice((Number(coupon.finalPriceTwdCents) || 0) / 100)}`);
+  }
+
+  function removeCurrentBoxCard() {
+    const boxIndex = timeline.indexOf(CARD_BOX);
+    if (boxIndex < 0) return;
+    const wasCurrent = timelineIndex === boxIndex;
+    timeline.splice(boxIndex, 1);
+    if (!timeline.length) {
+      currentSku = '';
+      peekSku = '';
+      destroyCardBoxController();
+      renderState();
+      return;
+    }
+    if (wasCurrent) timelineIndex = Math.min(boxIndex, timeline.length - 1);
+    else if (timelineIndex > boxIndex) timelineIndex -= 1;
+    if (wasCurrent || !currentSku || isBoxEntry(currentSku)) currentSku = timeline[timelineIndex];
+    destroyCardBoxController();
+    computePeek();
+    renderState();
+  }
+
+  function renderBoxCard() {
+    if (!cardMain) return;
+    cancelImageDrag();
+    resetCardVisual();
+    destroyCardBoxController();
+    cardBoxController = mountCardBoxController();
+    cardImages = [];
+    cardImageSku = '';
+    cardImageIndex = 0;
+    cardMain.replaceChildren(...buildBoxCardChildren(cardBoxController));
+    cardMain.dataset.box = '1';
+    delete cardMain.dataset.sku;
+    cardMain.classList.add('mcard-card--box');
+    cardMain.setAttribute(
+      'aria-label',
+      '每日驚喜盒：拖曳可看立體，快速劃過即可拆開，拆開後會變成這款商品的優惠卡。',
+    );
+  }
+
+  function renderIncomingBox() {
+    if (!cardIncoming || !window.MellowBlindBox) return;
+    const controller = window.MellowBlindBox.create({ theme: 'card', preview: true });
+    cardIncoming.replaceChildren(...buildBoxCardChildren(controller, { preview: true }));
+    cardIncoming.dataset.box = '1';
+    delete cardIncoming.dataset.sku;
+    cardIncoming.classList.add('mcard-card--box');
+    cardIncoming.setAttribute('aria-hidden', 'true');
+  }
+
   function renderCard(product) {
     if (!cardMain) return;
     cancelImageDrag();
     resetCardVisual();
+    destroyCardBoxController();
+    cardMain.classList.remove('mcard-card--box');
+    delete cardMain.dataset.box;
     const sku = product.sku;
     cardImages = productImageEntries(product, detailCache.get(sku));
     cardImageSku = sku;
@@ -811,6 +1180,8 @@
 
   function renderIncomingCard(product) {
     if (!cardIncoming) return;
+    cardIncoming.classList.remove('mcard-card--box');
+    delete cardIncoming.dataset.box;
     const images = productImageEntries(product, null);
     cardIncoming.replaceChildren(
       ...buildCardChildren(product, {
@@ -830,6 +1201,19 @@
 
   function renderState() {
     if (!initialized) return;
+    if (isBoxEntry(currentSku)) {
+      if (cardEmpty) cardEmpty.hidden = true;
+      if (cardMain) cardMain.hidden = false;
+      if (cardSkeleton) cardSkeleton.hidden = true;
+      hideIncoming(true);
+      renderBoxCard();
+      renderChrome();
+      window.clearTimeout(impressionTimer);
+      impressionDone = true;
+      impressionSku = '';
+      announce('每日驚喜盒。拖曳可看立體，快速劃過即可拆開。');
+      return;
+    }
     const product = currentProduct();
     if (!product) {
       hideIncoming(true);
@@ -849,8 +1233,10 @@
     hideIncoming(true);
     renderCard(product);
     renderChrome();
+    const productTotal = timeline.filter((entry) => !isBoxEntry(entry)).length;
+    const productPosition = timeline.slice(0, timelineIndex + 1).filter((entry) => !isBoxEntry(entry)).length;
     announce(
-      `第 ${timelineIndex + 1} / ${timeline.length} 款，${product.name}，${formatPrice(product.priceTwd)}，${product.availabilityLabel || ''}`,
+      `第 ${productPosition} / ${productTotal} 款，${product.name}，${formatPrice(product.priceTwd)}，${product.availabilityLabel || ''}`,
     );
     if (!impressionDone || impressionSku !== product.sku) {
       impressionDone = false;
@@ -985,7 +1371,7 @@
 
   function syncImpressionTimer() {
     window.clearTimeout(impressionTimer);
-    if (!initialized || !currentSku || impressionDone) return;
+    if (!initialized || !currentSku || isBoxEntry(currentSku) || impressionDone) return;
     if (document.visibilityState !== 'visible' || isAnyDialogOpen()) return;
     const sku = currentSku;
     impressionTimer = window.setTimeout(() => {
@@ -996,7 +1382,7 @@
       track('product_detail_view', { sku, context: 'mobile_card', seconds: 3 });
       track('mobile_card_impression', {
         sku,
-        position: timelineIndex + 1,
+        position: timeline.slice(0, timelineIndex + 1).filter((entry) => !isBoxEntry(entry)).length,
         catalogVersion: catalog.version,
       });
       try {
@@ -1261,24 +1647,30 @@
       if (!cardIncoming.hidden) hideIncoming(false);
       return false;
     }
-    const entry = bySku.get(cleanSku(candidate));
-    if (!entry) {
+    const box = isBoxEntry(candidate);
+    const entry = box ? null : bySku.get(cleanSku(candidate));
+    if (!box && !entry) {
       if (!cardIncoming.hidden) hideIncoming(false);
       return false;
     }
+    const candidateKey = box ? CARD_BOX : cleanSku(candidate);
     if (
       !force &&
       !cardIncoming.hidden &&
-      cardIncomingSku === cleanSku(candidate) &&
+      cardIncomingSku === candidateKey &&
       cardIncomingDirection === direction
     ) {
       return true;
     }
     window.clearTimeout(incomingHideTimer);
-    cardIncomingSku = cleanSku(candidate);
+    cardIncomingSku = candidateKey;
     cardIncomingDirection = direction;
-    preloadCover(candidate, { priority: 'high' });
-    renderIncomingCard(entry.item);
+    if (box) {
+      renderIncomingBox();
+    } else {
+      preloadCover(candidate, { priority: 'high' });
+      renderIncomingCard(entry.item);
+    }
     cardIncoming.hidden = false;
     cardIncoming.classList.remove('is-snapping', 'is-flying');
     cardIncoming.style.transition = '';
@@ -1310,6 +1702,7 @@
 
   function commitNavigation(direction, source, { width, dy = 0, fromDrag = false } = {}) {
     if (!initialized || animating) return false;
+    if (currentCardBoxBusy()) return false;
     const can =
       direction === 'right'
         ? timelineIndex < timeline.length - 1 || Boolean(peekSku)
@@ -1350,6 +1743,7 @@
 
   function animateNavigate(direction, source = 'button') {
     if (!initialized || animating || !filtered.length) return false;
+    if (currentCardBoxBusy()) return false;
     const can =
       direction === 'right'
         ? timelineIndex < timeline.length - 1 || Boolean(peekSku)
@@ -1364,10 +1758,11 @@
 
   function onCardPointerDown(event) {
     if (!initialized || animating || isAnyDialogOpen()) return;
+    if (currentCardBoxBusy()) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (
       event.target instanceof Element &&
-      event.target.closest('button, a, input, select, textarea, label, .mcard-card__media')
+      event.target.closest('button, a, input, select, textarea, label, .mcard-card__media, .mellow-box')
     ) {
       return;
     }
@@ -1383,6 +1778,7 @@
       vx: 0,
       width: Math.max(1, rect.width),
       height: Math.max(1, rect.height),
+      rect,
       active: false,
       vertical: false,
     };
@@ -1419,11 +1815,15 @@
     }
     if (!drag.active) return;
     event.preventDefault();
-    const tiltY = clamp((dx / drag.width) * 10, -5.5, 5.5);
-    const tiltX = clamp((-dy / drag.height) * 8, -4, 4);
-    const rotation = clamp((dx / drag.width) * 6, -3.5, 3.5);
-    const lift = clamp((Math.abs(dx) / drag.width) * 20, 0, 20);
+    const tiltY = clamp((dx / drag.width) * 17, -9, 9);
+    const tiltX = clamp((-dy / drag.height) * 13, -7, 7);
+    const rotation = clamp((dx / drag.width) * 9, -5, 5);
+    const lift = clamp((Math.abs(dx) / drag.width) * 26, 0, 26);
     cardMain.style.transform = `translate3d(${dx}px, ${dy * 0.2}px, ${lift}px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) rotateZ(${rotation}deg)`;
+    const pointerX = clamp(((event.clientX - drag.rect.left) / drag.rect.width) * 100, 0, 100);
+    const pointerY = clamp(((event.clientY - drag.rect.top) / drag.rect.height) * 100, 0, 100);
+    cardMain.style.setProperty('--card-pointer-x', `${pointerX.toFixed(1)}%`);
+    cardMain.style.setProperty('--card-pointer-y', `${pointerY.toFixed(1)}%`);
     const direction = dx > 0 ? 'right' : 'left';
     if (incomingCandidate(direction)) {
       if (
@@ -1543,11 +1943,22 @@
     if (field) field.hidden = values.length === 0;
   }
 
-  function openQuickAdd(sku) {
+  function openQuickAdd(sku, mode = 'cart') {
     const entry = bySku.get(cleanSku(sku)) || currentEntry();
     if (!entry) return;
+    quickMode = mode === 'checkout' ? 'checkout' : 'cart';
     quickProduct = entry.item;
     $('cardQuickName').textContent = quickProduct.name;
+    $('cardQuickTitle').textContent = quickMode === 'checkout' ? '直接購買' : '加入購物車';
+    const note = $('cardQuickNote');
+    if (note) {
+      note.textContent =
+        quickMode === 'checkout'
+          ? '選好尺寸與甲型後前往結帳；優惠券會依你的資格自動套用。'
+          : '選好尺寸與甲型後加入購物車；優惠券會自動套用。';
+    }
+    const submit = $('cardQuickSubmit');
+    if (submit) submit.textContent = quickMode === 'checkout' ? '前往結帳' : '加入購物車';
     fillSelect($('cardQuickSize'), quickProduct.sizeOptions || []);
     fillSelect($('cardQuickShape'), quickProduct.nailShapeOptions || []);
     const error = $('cardQuickError');
@@ -1560,6 +1971,15 @@
       event.preventDefault();
       if (!quickProduct) return;
       const error = $('cardQuickError');
+      if (quickMode === 'checkout') {
+        const bits = [quickProduct.sku, $('cardQuickSize')?.value || '', '1'];
+        const shape = $('cardQuickShape')?.value || '';
+        if (shape) bits.push(shape);
+        const params = new URLSearchParams({ items: bits.join('|'), source: 'product' });
+        closeDialog($('cardQuickAdd'));
+        window.location.assign(`/checkout/?${params.toString()}`);
+        return;
+      }
       if (!window.NailCart) {
         if (error) {
           error.hidden = false;
@@ -2483,11 +2903,9 @@
       button.classList.toggle('is-favorited', liked);
       button.setAttribute('aria-pressed', liked ? 'true' : 'false');
       if (button.id === 'cardFavorite') {
-        const icon = button.querySelector('.mcard-actionbtn__icon');
-        const label = button.querySelector('.mcard-actionbtn__label');
-        if (icon) icon.textContent = liked ? '♥' : '♡';
-        if (label) label.textContent = liked ? '已收藏' : '收藏';
         button.title = liked ? '已收藏' : '收藏';
+        const name = button.dataset.favoriteName || '';
+        button.setAttribute('aria-label', liked ? `已收藏 ${name}`.trim() : `收藏 ${name}`.trim());
       }
       if (button.id === 'cardDetailsFavorite') {
         button.textContent = liked ? '♥' : '♡';
@@ -2506,6 +2924,16 @@
     ]);
   }
 
+  function bindCouponState() {
+    document.addEventListener('mellow:coupons', () => {
+      if (!initialized) return;
+      if (!isBoxEntry(currentSku) && currentProduct() && !animating && !drag) {
+        renderCard(currentProduct());
+      }
+      maybeSpawnCardBox();
+    });
+  }
+
   async function init() {
     if (!window.MellowEngagement?.enabled) {
       /* 本機預覽仍可用；正式站會由 engagement 建立 visitor */
@@ -2516,6 +2944,7 @@
     populateSearchOptions();
     bindCardGestures();
     bindChrome();
+    bindCouponState();
     bindTheme();
     bindDialogs();
     bindDetails();
@@ -2535,6 +2964,15 @@
     resetTimeline({ initial: true });
     initialized = true;
     renderState();
+    Promise.resolve(window.MellowCoupons?.ready)
+      .then(() => {
+        if (!initialized) return;
+        if (!isBoxEntry(currentSku) && currentProduct() && !animating && !drag) {
+          renderCard(currentProduct());
+        }
+        maybeSpawnCardBox();
+      })
+      .catch(() => {});
     track('mobile_deck_view', {
       mode: 'card',
       filterCount: activeFilterCount(state),

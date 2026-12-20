@@ -571,6 +571,7 @@
     if (state.page > 1) params.set('page', String(state.page));
     // 保留行銷來源參數，讓 engagement.js 在商店頁重寫網址後仍讀得到。
     const incoming = new URLSearchParams(location.search);
+    if (incoming.get('view') === 'list') params.set('view', 'list');
     for (const key of [
       'utm_source',
       'utm_medium',
