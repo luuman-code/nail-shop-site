@@ -66,13 +66,14 @@
   let detailsSku = '';
   const coverCache = new Map();
   const warmedAssets = new Set();
-  const COVER_CACHE_LIMIT = 12;
-  const CARD_FLIGHT_MS = 320;
+  const COVER_CACHE_LIMIT = 8;
+  const CARD_FLIGHT_MS = 280;
   let cardImages = [];
   let cardImageIndex = 0;
   let cardImageSku = '';
   let cardIncomingSku = '';
   let cardIncomingDirection = '';
+  let incomingWarmTimer = 0;
   let coverPrefetchRun = 0;
   let incomingHideTimer = 0;
   let imageDrag = null;
@@ -597,10 +598,11 @@
     if (detail?.images?.length) {
       return detail.images.map((image, index) => ({
         image,
+        large: detail.imageLarge?.[index] || '',
         alt: detail.altTexts?.[index] || (index === 0 ? product.imageAlt || product.name : product.name),
       }));
     }
-    return [{ image: product.image, alt: product.imageAlt || product.name }];
+    return [{ image: product.image, large: product.coverLarge || '', alt: product.imageAlt || product.name }];
   }
 
   /**
@@ -608,12 +610,14 @@
    * 只靠 <img> 的 eager/lazy 屬性，換卡那一刻才開始解碼，慢速網路下就會先看到空白底。
    * 這裡保留少量已解碼的 Image 物件（不是 DOM），並限制快取數量避免手機佔用過多記憶體。
    */
-  function preloadCover(sku, { priority = 'auto' } = {}) {
+  function preloadCover(sku, { priority = 'auto', highRes = true } = {}) {
     const key = cleanSku(sku);
     const product = bySku.get(key)?.item;
     if (!product?.image) return Promise.resolve(null);
+    const large = highRes ? product.coverLarge || '' : '';
+    const cacheKey = `${key}|${product.image}|${large}`;
     const cached = coverCache.get(key);
-    if (cached?.src === product.image) return cached.promise;
+    if (cached?.src === cacheKey) return cached.promise;
 
     const image = new Image();
     image.decoding = 'async';
@@ -622,7 +626,7 @@
     } catch {
       /* 舊版瀏覽器只看 loading，不影響功能 */
     }
-    const state = { src: product.image, image, status: 'loading', promise: null };
+    const state = { src: cacheKey, image, status: 'loading', promise: null };
     state.promise = new Promise((resolve) => {
       let settled = false;
       const finish = (ok) => {
@@ -639,6 +643,10 @@
         }
       };
       image.onerror = () => finish(false);
+      if (large && large !== product.image) {
+        image.sizes = '(min-width: 720px) 420px, 92vw';
+        image.srcset = `${product.image} 800w, ${large} 1600w`;
+      }
       image.src = product.image;
     });
     coverCache.set(key, state);
@@ -667,14 +675,15 @@
       if (runId !== coverPrefetchRun || position >= keys.length) return;
       const sku = keys[position];
       position += 1;
-      preloadCover(sku, { priority: position < 3 ? 'high' : 'low' });
+      preloadCover(sku, { priority: position < 3 ? 'high' : 'low', highRes: position < 3 });
       window.setTimeout(run, position < 3 ? 0 : 80);
     };
     window.setTimeout(run, 140);
   }
 
   function warmGalleryAssets(detail, limit = 3) {
-    for (const src of (detail?.images || []).slice(1, limit)) {
+    const assets = (detail?.imageLarge?.length ? detail.imageLarge : detail?.images || []).slice(1, limit);
+    for (const src of assets) {
       if (!src || warmedAssets.has(src)) continue;
       warmedAssets.add(src);
       if (warmedAssets.size > 48) {
@@ -693,10 +702,11 @@
   }
 
   function cardImageElement(product, entry, index) {
-    return h('img', {
+    const attrs = {
       class: 'mcard-card__image',
       src: entry.image,
       'data-src': entry.image,
+      'data-large': entry.large || '',
       alt: entry.alt || product.name,
       loading: index < 3 ? 'eager' : 'lazy',
       decoding: 'async',
@@ -705,6 +715,7 @@
         const img = event.currentTarget;
         if (img && !img.dataset.retried) {
           img.dataset.retried = '1';
+          img.removeAttribute('srcset');
           img.src = `${entry.image}${entry.image.includes('?') ? '&' : '?'}retry=1`;
           return;
         }
@@ -714,7 +725,12 @@
           media.append(h('div', { class: 'mcard-card__image-fallback' }, '圖片暫時無法載入'));
         }
       },
-    });
+    };
+    if (entry.large && entry.large !== entry.image) {
+      attrs.srcset = `${entry.image} 800w, ${entry.large} 1600w`;
+      attrs.sizes = '(min-width: 720px) 420px, 92vw';
+    }
+    return h('img', attrs);
   }
 
   function buildCardChildren(product, { interactive, images, imageIndex, imageCount }) {
@@ -1083,7 +1099,7 @@
       cardMain.classList.remove('mcard-card--box-revealed');
       void cardMain.offsetWidth;
       cardMain.classList.add('mcard-card--box-revealed');
-      window.setTimeout(() => cardMain.classList.remove('mcard-card--box-revealed'), 900);
+      window.setTimeout(() => cardMain.classList.remove('mcard-card--box-revealed'), 560);
     }
     track('coupon_view', {
       sku,
@@ -1132,6 +1148,7 @@
       'aria-label',
       '每日驚喜盒：拖曳可看立體，點一下即可拆開，拆開後會變成這款商品的優惠卡。',
     );
+    scheduleIncomingWarm();
   }
 
   function renderIncomingBox() {
@@ -1146,6 +1163,7 @@
 
   function renderCard(product) {
     if (!cardMain) return;
+    invalidateHiddenIncoming();
     cancelImageDrag();
     resetCardVisual();
     destroyCardBoxController();
@@ -1172,6 +1190,7 @@
     bindImageCarousel();
     prefetchCardDetail(sku);
     prefetchNearbyCovers();
+    scheduleIncomingWarm();
   }
 
   function renderIncomingCard(product) {
@@ -1434,7 +1453,10 @@
     const images = productImageEntries(product, detail);
     if (
       images.length === cardImages.length &&
-      images.every((entry, index) => entry.image === cardImages[index]?.image)
+      images.every(
+        (entry, index) =>
+          entry.image === cardImages[index]?.image && (entry.large || '') === (cardImages[index]?.large || ''),
+      )
     ) {
       return;
     }
@@ -1447,7 +1469,9 @@
       const nextNodes = images.map((entry, index) => {
         const previous = existing[index];
         // 只保留 URL 相同的既有節點。First paint 已載入的封面不因詳情 JSON 回來而被換掉。
-        if (previous && previous.dataset.src === entry.image) return previous;
+        if (previous && previous.dataset.src === entry.image && (previous.dataset.large || '') === (entry.large || '')) {
+          return previous;
+        }
         return cardImageElement(product, entry, index);
       });
       track.style.transition = 'none';
@@ -1615,6 +1639,7 @@
 
   function hideIncoming(immediate = false) {
     if (!cardIncoming) return;
+    window.clearTimeout(incomingWarmTimer);
     window.clearTimeout(incomingHideTimer);
     const finish = () => {
       cardIncoming.hidden = true;
@@ -1652,10 +1677,18 @@
     const candidateKey = box ? CARD_BOX : cleanSku(candidate);
     if (
       !force &&
-      !cardIncoming.hidden &&
       cardIncomingSku === candidateKey &&
-      cardIncomingDirection === direction
+      cardIncomingDirection === direction &&
+      cardIncoming.childElementCount > 0
     ) {
+      if (cardIncoming.hidden) {
+        cardIncoming.hidden = false;
+        cardIncoming.classList.remove('is-snapping', 'is-flying');
+        cardIncoming.style.transition = '';
+        cardIncoming.style.opacity = '';
+        positionIncomingCard();
+        cardIncoming.style.transform = restIncomingTransform(direction);
+      }
       return true;
     }
     window.clearTimeout(incomingHideTimer);
@@ -1676,13 +1709,58 @@
     return true;
   }
 
+  /**
+   * 趁畫面靜止時先組好下一張卡片。拖曳開始時只負責把它移進畫面，
+   * 不在 pointermove 的第一格才建立 DOM、讀 layout 或下載圖片。
+   */
+  function scheduleIncomingWarm() {
+    window.clearTimeout(incomingWarmTimer);
+    incomingWarmTimer = window.setTimeout(() => {
+      if (!initialized || animating || drag || isAnyDialogOpen()) return;
+      if (!cardIncoming || !cardIncoming.hidden) return;
+      if (currentCardBoxBusy()) return;
+      const direction = 'right';
+      const candidate = incomingCandidate(direction);
+      if (!candidate) return;
+      const box = isBoxEntry(candidate);
+      const entry = box ? null : bySku.get(cleanSku(candidate));
+      if (!box && !entry) return;
+      const candidateKey = box ? CARD_BOX : cleanSku(candidate);
+      if (
+        cardIncomingSku === candidateKey &&
+        cardIncomingDirection === direction &&
+        cardIncoming.childElementCount > 0
+      ) {
+        return;
+      }
+      if (!prepareIncoming(direction, { force: true })) return;
+      cardIncoming.hidden = true;
+    }, 180);
+  }
+
+  /** 收藏或優惠狀態改變時，別讓預熱中的下一張卡片帶著舊的愛心／價格。 */
+  function invalidateHiddenIncoming() {
+    if (!cardIncoming || !cardIncoming.hidden) return;
+    window.clearTimeout(incomingWarmTimer);
+    cardIncoming.replaceChildren();
+    cardIncoming.hidden = true;
+    cardIncoming.dataset.sku = '';
+    delete cardIncoming.dataset.box;
+    cardIncoming.classList.remove('mcard-card--box');
+    cardIncoming.style.transform = '';
+    cardIncoming.style.transition = '';
+    cardIncoming.style.opacity = '';
+    cardIncomingSku = '';
+    cardIncomingDirection = '';
+  }
+
   function snapBack() {
     if (!cardMain) return;
     cardMain.classList.remove('is-dragging');
     cardMain.classList.add('is-snapping');
     cardMain.style.transform = '';
     cardMain.style.opacity = '';
-    window.setTimeout(() => cardMain.classList.remove('is-snapping'), 320);
+    window.setTimeout(() => cardMain.classList.remove('is-snapping'), CARD_FLIGHT_MS);
     if (cardIncoming && !cardIncoming.hidden) {
       cardIncoming.classList.remove('is-flying');
       cardIncoming.classList.add('is-snapping');
@@ -1770,6 +1848,7 @@
       lastX: event.clientX,
       lastY: event.clientY,
       lastT: performance.now(),
+      lastHoloT: 0,
       startT: performance.now(),
       vx: 0,
       width: Math.max(1, rect.width),
@@ -1816,10 +1895,15 @@
     const rotation = clamp((dx / drag.width) * 9, -5, 5);
     const lift = clamp((Math.abs(dx) / drag.width) * 26, 0, 26);
     cardMain.style.transform = `translate3d(${dx}px, ${dy * 0.2}px, ${lift}px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) rotateZ(${rotation}deg)`;
-    const pointerX = clamp(((event.clientX - drag.rect.left) / drag.rect.width) * 100, 0, 100);
-    const pointerY = clamp(((event.clientY - drag.rect.top) / drag.rect.height) * 100, 0, 100);
-    cardMain.style.setProperty('--card-pointer-x', `${pointerX.toFixed(1)}%`);
-    cardMain.style.setProperty('--card-pointer-y', `${pointerY.toFixed(1)}%`);
+    // 全息反光只做低頻取樣；卡片位移仍每個 pointer event 即時跟手。
+    // 避免在 120Hz 觸控板上每格都重畫 260% 漸層與混合模式。
+    if (now - drag.lastHoloT > 70) {
+      drag.lastHoloT = now;
+      const pointerX = clamp(((event.clientX - drag.rect.left) / drag.rect.width) * 100, 0, 100);
+      const pointerY = clamp(((event.clientY - drag.rect.top) / drag.rect.height) * 100, 0, 100);
+      cardMain.style.setProperty('--card-pointer-x', `${pointerX.toFixed(1)}%`);
+      cardMain.style.setProperty('--card-pointer-y', `${pointerY.toFixed(1)}%`);
+    }
     const direction = dx > 0 ? 'right' : 'left';
     if (incomingCandidate(direction)) {
       if (
@@ -2138,8 +2222,11 @@
       detail = null;
     }
     galleryImages = detail?.images?.length
-      ? detail.images.map((src, index) => ({ image: src, alt: detail.altTexts?.[index] || summary.name }))
-      : [{ image: summary.image, alt: summary.imageAlt || summary.name }];
+      ? detail.images.map((src, index) => ({
+          image: detail.imageLarge?.[index] || src,
+          alt: detail.altTexts?.[index] || summary.name,
+        }))
+      : [{ image: summary.coverLarge || summary.image, alt: summary.imageAlt || summary.name }];
     galleryIndex = clamp(Number(requestedIndex) || 0, 0, Math.max(0, galleryImages.length - 1));
     if (detail) warmGalleryAssets(detail);
     renderGallery();
@@ -2911,20 +2998,14 @@
     });
   }
 
-  function waitForLibrary() {
-    const lib = library();
-    if (!lib?.ready?.then) return Promise.resolve();
-    return Promise.race([
-      Promise.resolve(lib.ready).catch(() => {}),
-      new Promise((resolve) => window.setTimeout(resolve, 1600)),
-    ]);
-  }
-
   function bindCouponState() {
     document.addEventListener('mellow:coupons', () => {
       if (!initialized) return;
       if (!isBoxEntry(currentSku) && currentProduct() && !animating && !drag) {
         renderCard(currentProduct());
+      } else if (isBoxEntry(currentSku) && cardIncoming?.hidden && !drag) {
+        invalidateHiddenIncoming();
+        scheduleIncomingWarm();
       }
       maybeSpawnCardBox();
     });
@@ -2953,10 +3034,13 @@
       updateFavoriteCount();
       syncFavoriteLabels();
       syncImpressionTimer();
+      if (cardIncoming?.hidden) {
+        invalidateHiddenIncoming();
+        scheduleIncomingWarm();
+      }
     });
     updateFavoriteCount();
     syncFavoriteLabels();
-    await waitForLibrary();
     resetTimeline({ initial: true });
     initialized = true;
     renderState();
