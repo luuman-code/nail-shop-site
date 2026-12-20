@@ -408,34 +408,24 @@
       peekSku = '';
       return;
     }
+    // 預設把目前符合條件的「全部商品」放進 timeline。
+    // 之前只用最近看過的商品當 timeline；結果數雖是 143，實際翻卡卻只在那幾款裡打轉，
+    // 造成「預設沒有展示所有款式」的感受。
+    timeline = filtered.map((entry) => entry.sku);
     let nextCurrent = '';
     if (initial) {
       const cardParam = cleanSku(new URLSearchParams(location.search).get('card') || '');
       if (cardParam && filteredSkus.has(cardParam)) {
         nextCurrent = cardParam;
       } else {
-        const recent = (library()?.recent?.() || []).map((item) => cleanSku(item.sku));
-        nextCurrent = recent.find((sku) => filteredSkus.has(sku)) || filtered[0].sku;
-        if (nextCurrent && recent.length > 1) {
-          const history = [...new Set(recent.filter((sku) => filteredSkus.has(sku)))].reverse();
-          timeline = history;
-          timelineIndex = Math.max(0, timeline.indexOf(nextCurrent));
-          if (!timeline.includes(nextCurrent)) {
-            timeline.push(nextCurrent);
-            timelineIndex = timeline.length - 1;
-          }
-          computePeek();
-          return;
-        }
+        nextCurrent = filtered[0].sku;
       }
     } else if (currentSku && filteredSkus.has(currentSku)) {
       nextCurrent = currentSku;
     } else {
-      const recent = (library()?.recent?.() || []).map((item) => cleanSku(item.sku));
-      nextCurrent = recent.find((sku) => filteredSkus.has(sku)) || filtered[0].sku;
+      nextCurrent = filtered[0].sku;
     }
-    timeline = nextCurrent ? [nextCurrent] : [];
-    timelineIndex = 0;
+    timelineIndex = Math.max(0, timeline.indexOf(nextCurrent));
     currentSku = nextCurrent;
     computePeek();
   }
