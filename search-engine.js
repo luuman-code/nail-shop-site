@@ -97,6 +97,108 @@
     閃: ['細閃', '亮片'],
   };
 
+  /* ---------------------------------------------------------------- Query V2 taxonomy
+     taxonomy 由頁面內嵌的 tags.json v2 提供。這裡不讀網路、不寫資料；
+     查詢、AI 套用與商品 entry 都只透過這一個索引解析 ID / alias / 顏色族。 */
+  function createTaxonomyIndex(raw) {
+    if (!raw || !Array.isArray(raw.tags)) return null;
+    const tags = raw.tags.map((tag) => ({
+      ...tag,
+      id: String(tag.id || ''),
+      label: String(tag.label || ''),
+      facet: String(tag.facet || ''),
+      status: String(tag.status || 'active'),
+      aliases: Array.isArray(tag.aliases) ? tag.aliases.map(String) : [],
+    }));
+    const byId = new Map(tags.map((tag) => [tag.id, tag]));
+    const activeById = new Map(tags.filter((tag) => tag.status === 'active').map((tag) => [tag.id, tag]));
+    const families = Array.isArray(raw.colorFamilies) ? raw.colorFamilies : [];
+    const familyById = new Map(families.map((family) => [String(family.id || ''), family]));
+    const aliases = new Map();
+    const addAlias = (value, ids) => {
+      const key = normalizeText(value);
+      if (!key) return;
+      const list = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean);
+      if (!list.length) return;
+      if (!aliases.has(key)) aliases.set(key, []);
+      const bucket = aliases.get(key);
+      for (const id of list) if (!bucket.includes(id)) bucket.push(id);
+    };
+    for (const tag of tags) {
+      addAlias(tag.id, tag.id);
+      addAlias(tag.label, tag.id);
+      for (const alias of tag.aliases) addAlias(alias, tag.id);
+    }
+    for (const [term, ids] of Object.entries(raw.synonyms || {})) addAlias(term, ids);
+    for (const family of families) {
+      addAlias(family.id, family.id);
+      addAlias(family.label, family.id);
+    }
+    const resolveTagIds = (value, { families: withFamilies = true } = {}) => {
+      const ids = aliases.get(normalizeText(value)) || [];
+      return ids.filter((id) => {
+        if (familyById.has(id)) return withFamilies;
+        return activeById.has(id);
+      });
+    };
+    const expandTagId = (id) => {
+      if (familyById.has(id)) return (familyById.get(id).childIds || []).map(String);
+      return activeById.has(id) ? [id] : [];
+    };
+    const tagFacet = (id) => {
+      if (familyById.has(id)) return 'color';
+      return activeById.get(id)?.facet || '';
+    };
+    const categories = Array.isArray(raw.categories) ? raw.categories : [];
+    const categoryAliases = new Map();
+    for (const category of categories) {
+      categoryAliases.set(normalizeText(category.id), String(category.id));
+      categoryAliases.set(normalizeText(category.label), String(category.id));
+    }
+    const migrations = new Map(
+      (Array.isArray(raw.categoryMigrations) ? raw.categoryMigrations : []).map((row) => [
+        String(row.legacyLabel || ''),
+        String(row.toCategoryId || ''),
+      ]),
+    );
+    const shapes = Array.isArray(raw.shapes) ? raw.shapes : [];
+    const shapeAliases = new Map();
+    for (const shape of shapes) {
+      shapeAliases.set(normalizeText(shape.id), String(shape.id));
+      shapeAliases.set(normalizeText(shape.label), String(shape.id));
+      for (const alias of Array.isArray(shape.aliases) ? shape.aliases : []) {
+        shapeAliases.set(normalizeText(alias), String(shape.id));
+      }
+    }
+    const resolveShapeId = (value) => shapeAliases.get(normalizeText(value)) || '';
+    return {
+      raw,
+      tags,
+      byId,
+      activeById,
+      familyById,
+      aliases,
+      categories,
+      shapeAliases,
+      resolveTagIds,
+      expandTagId,
+      tagFacet,
+      resolveCategoryId(value) {
+        const direct = categoryAliases.get(normalizeText(value));
+        if (direct) return direct;
+        return migrations.get(String(value || '').trim()) || '';
+      },
+      resolveShapeId,
+      shapeIdsFrom(value) {
+        const list = Array.isArray(value) ? value : String(value || '').split(/[、,，/|\\]+/);
+        return [...new Set(list.map((part) => resolveShapeId(part.trim())).filter(Boolean))];
+      },
+    };
+  }
+
+  const QUERY_V2_FACETS = ['color', 'style', 'motif', 'technique', 'finish', 'occasion'];
+  const QUERY_V2_SORTS = new Set(['featured', 'relevance', 'recommended', 'price-asc', 'price-desc', 'name']);
+
   let segmenter = null;
   try {
     segmenter = new Intl.Segmenter('zh-Hant', { granularity: 'word' });
@@ -147,6 +249,8 @@
   function createEngine(options = {}) {
     const tagGroups = Array.isArray(options.tagGroups) ? options.tagGroups : [];
     const products = Array.isArray(options.products) ? options.products : [];
+    const taxonomy = createTaxonomyIndex(options.taxonomy);
+    const allowUnapprovedProfiles = options.allowUnapprovedProfiles === true;
     const categoryOptions = [...new Set((options.categories || []).filter(Boolean).map(String))]
       .sort((a, b) => b.length - a.length);
     const shapeOptions = [...new Set((options.shapes || []).filter(Boolean).map(String))]
@@ -429,6 +533,284 @@
       return { primaryGroups, secondaryGroups, excludePrimaryGroups, excludeSecondaryGroups, explanation };
     };
 
+    const profileItemsFromLegacy = (primaryLabels, secondaryLabels) => {
+      if (!taxonomy) return [];
+      const out = [];
+      const ranks = new Map();
+      for (const [level, labels] of [
+        ['primary', primaryLabels],
+        ['secondary', secondaryLabels],
+      ]) {
+        for (const label of Array.isArray(labels) ? labels : []) {
+          const ids = taxonomy.resolveTagIds(label, { families: false });
+          if (ids.length !== 1 || !taxonomy.activeById.has(ids[0])) continue;
+          const tag = taxonomy.activeById.get(ids[0]);
+          if (out.some((item) => item.tagId === tag.id)) continue;
+          if (level === 'primary') ranks.set(tag.facet, (ranks.get(tag.facet) || 0) + 1);
+          out.push({
+            tagId: tag.id,
+            label: tag.label,
+            facet: tag.facet,
+            level,
+            rank: level === 'primary' ? ranks.get(tag.facet) : null,
+          });
+        }
+      }
+      return out;
+    };
+
+    const profileItemsFromRaw = (profile) => {
+      if (!taxonomy || !profile || !Array.isArray(profile.items)) return [];
+      const out = [];
+      for (const item of profile.items) {
+        const id = String(item?.tagId || '');
+        const tag = taxonomy.activeById.get(id);
+        if (!tag || !['primary', 'secondary'].includes(item?.level)) continue;
+        if (out.some((row) => row.tagId === tag.id)) continue;
+        out.push({
+          tagId: tag.id,
+          label: tag.label,
+          facet: tag.facet,
+          level: item.level,
+          rank: item.level === 'primary' ? Number(item.rank) || null : null,
+        });
+      }
+      return out;
+    };
+
+    const normalizeQueryV2 = (raw) => {
+      if (!raw || typeof raw !== 'object' || Number(raw.version) !== 2 || !taxonomy) return null;
+      const unique = (list) => [...new Set(list)];
+      const categoryIds = unique(
+        (Array.isArray(raw.hard?.categoryIds) ? raw.hard.categoryIds : [])
+          .map((value) => taxonomy.resolveCategoryId(value))
+          .filter(Boolean),
+      );
+      const shapeIds = unique(
+        (Array.isArray(raw.hard?.shapeIds) ? raw.hard.shapeIds : [])
+          .flatMap((value) => {
+            const ids = [taxonomy.resolveShapeId(value)].filter(Boolean);
+            return ids;
+          }),
+      );
+      const numberOrNull = (value, max = 999999) => {
+        if (value === null || value === undefined || value === '') return null;
+        const n = Number(value);
+        if (!Number.isFinite(n)) return null;
+        return Math.max(0, Math.min(max, Math.round(n)));
+      };
+      let priceMin = numberOrNull(raw.hard?.priceMin);
+      let priceMax = numberOrNull(raw.hard?.priceMax);
+      if (priceMin != null && priceMax != null && priceMin > priceMax) {
+        [priceMin, priceMax] = [priceMax, priceMin];
+      }
+      const facets = {};
+      const resolveTags = (values, facet) => {
+        const out = [];
+        for (const value of Array.isArray(values) ? values : []) {
+          for (const id of taxonomy.resolveTagIds(value)) {
+            if (taxonomy.tagFacet(id) === facet) out.push(id);
+          }
+        }
+        return unique(out);
+      };
+      for (const facet of QUERY_V2_FACETS) {
+        const source = raw.facets?.[facet];
+        const tags = resolveTags(source?.tags, facet);
+        const match = source?.match === 'all' ? 'all' : 'any';
+        facets[facet] = {
+          tags,
+          match,
+          mode: facet === 'color' && source?.mode === 'any' ? 'any' : facet === 'color' ? 'dominant' : 'any',
+        };
+      }
+      const exclude = {};
+      for (const facet of QUERY_V2_FACETS) {
+        const source = raw.exclude?.[facet];
+        const tags = resolveTags(source?.tags, facet);
+        if (!tags.length) continue;
+        const levels = unique(
+          (Array.isArray(source?.levels) ? source.levels : []).filter((level) =>
+            level === 'primary' || level === 'secondary',
+          ),
+        );
+        exclude[facet] = { tags, levels };
+      }
+      const sort = QUERY_V2_SORTS.has(String(raw.sort || '')) ? String(raw.sort) : 'featured';
+      return {
+        version: 2,
+        hard: { categoryIds, shapeIds, priceMin, priceMax },
+        facets,
+        exclude,
+        text: String(raw.text || '').trim(),
+        sort,
+      };
+    };
+
+    const matchesHardV2 = (entry, query) => {
+      if (query.hard.categoryIds.length && !query.hard.categoryIds.some((id) => id === entry.categoryId)) return false;
+      if (query.hard.shapeIds.length && !query.hard.shapeIds.some((id) => entry.shapeIds.includes(id))) return false;
+      if (query.hard.priceMin != null && entry.price < query.hard.priceMin) return false;
+      if (query.hard.priceMax != null && entry.price > query.hard.priceMax) return false;
+      if (query.text && !matchesV2Text(entry, query.text)) return false;
+      return true;
+    };
+
+    // V2 的關鍵字欄位沒有另外的 primary/secondary 層；文字解析出的標籤必須真的參與比對。
+    // 標籤以 entry.tags（approved profile 派生）比對，因此搭配色、次要圖案也能被關鍵字找到。
+    const matchesV2Text = (entry, rawText) => {
+      const parsed = queryFor(rawText);
+      if (!parsed) return true;
+      return parsed.clauses.some((clause) => {
+        if (
+          clause.concepts.some(
+            (group) => !group.some((tag) => entry.tags.has(tag)),
+          )
+        ) {
+          return false;
+        }
+        for (const tag of clause.primaryTags) {
+          if (!entry.tags.has(tag)) return false;
+        }
+        for (const tag of clause.secondaryTags) {
+          if (!entry.tags.has(tag)) return false;
+        }
+        if (clause.textTerms.some((term) => !entry.text.includes(term))) return false;
+        if (clause.minPrice != null && entry.price < clause.minPrice) return false;
+        if (clause.maxPrice != null && entry.price > clause.maxPrice) return false;
+        return true;
+      });
+    };
+
+    const isExcludedV2 = (entry, query) => {
+      for (const [facet, spec] of Object.entries(query.exclude)) {
+        const levels = spec.levels.length ? spec.levels : ['primary', 'secondary'];
+        const groups = spec.tags.map((id) => taxonomy.expandTagId(id));
+        if (
+          entry.profileItems.some(
+            (item) =>
+              item.facet === facet &&
+              levels.includes(item.level) &&
+              groups.some((group) => group.includes(item.tagId)),
+          )
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const hasV2TagFilter = (query) =>
+      Object.values(query.facets).some((facet) => facet.tags.length) || Object.keys(query.exclude).length > 0;
+
+    const matchesNormalizedV2 = (entry, query) => {
+      if (!entry || !query) return false;
+      if (!matchesHardV2(entry, query)) return false;
+      const hasTagFilter =
+        hasV2TagFilter(query);
+      if (hasTagFilter && !taxonomy) return false;
+      if (hasTagFilter && !entry.profileApproved && !allowUnapprovedProfiles) return false;
+      for (const facet of QUERY_V2_FACETS) {
+        const spec = query.facets[facet];
+        if (!spec || !spec.tags.length) continue;
+        const levelAllowed = (item) => !(facet === 'color' && spec.mode === 'dominant') || item.level === 'primary';
+        const items = entry.profileItems.filter((item) => item.facet === facet && levelAllowed(item));
+        const groups = spec.tags.map((id) => taxonomy.expandTagId(id));
+        const hits = groups.map((group) => items.some((item) => group.includes(item.tagId)));
+        if (spec.match === 'all') {
+          if (!hits.every(Boolean)) return false;
+        } else if (!hits.some(Boolean)) {
+          return false;
+        }
+      }
+      if (isExcludedV2(entry, query)) return false;
+      return true;
+    };
+
+    const matchesQueryV2 = (entry, rawQuery) =>
+      matchesNormalizedV2(entry, normalizeQueryV2(rawQuery));
+
+    const searchV2 = (entries, rawQuery) => {
+      const query = normalizeQueryV2(rawQuery);
+      if (!query) return [];
+      return sortEntries(
+        entries.filter((entry) => matchesNormalizedV2(entry, query)),
+        query.sort,
+      );
+    };
+
+    /**
+     * 相近款：保留硬條件／排除條件、不重複嚴格結果，
+     * 允許命中部分所選標籤與搭配色，依命中數、等級與標籤稀有度排序。
+     */
+    const findSimilarV2 = (entries, rawQuery, { limit = 6 } = {}) => {
+      const query = normalizeQueryV2(rawQuery);
+      if (!query || !taxonomy) return [];
+      const selected = [];
+      for (const facet of QUERY_V2_FACETS) {
+        const spec = query.facets[facet];
+        for (const tagId of spec.tags) {
+          const members = taxonomy.expandTagId(tagId);
+          if (!members.length) continue;
+          const label = taxonomy.familyById.get(tagId)?.label || taxonomy.activeById.get(tagId)?.label || tagId;
+          selected.push({ facet, tagId, label, members });
+        }
+      }
+      if (!selected.length) return [];
+      const strict = new Set(entries.filter((entry) => matchesNormalizedV2(entry, query)));
+      const requiredProfile = selected.length > 0;
+      const eligible = entries.filter((entry) => {
+        if (strict.has(entry)) return false;
+        if (!matchesHardV2(entry, query)) return false;
+        if (isExcludedV2(entry, query)) return false;
+        if (requiredProfile && !entry.profileApproved && !allowUnapprovedProfiles) return false;
+        return true;
+      });
+      const df = new Map();
+      for (const target of selected) {
+        let count = 0;
+        for (const entry of entries) {
+          if (
+            entry.profileItems.some(
+              (item) => item.facet === target.facet && target.members.includes(item.tagId),
+            )
+          ) {
+            count += 1;
+          }
+        }
+        df.set(`${target.facet}:${target.tagId}`, count);
+      }
+      const ranked = [];
+      for (const entry of eligible) {
+        let score = 0;
+        const matched = [];
+        const missing = [];
+        for (const target of selected) {
+          const hits = entry.profileItems.filter(
+            (item) => item.facet === target.facet && target.members.includes(item.tagId),
+          );
+          if (!hits.length) {
+            missing.push(target);
+            continue;
+          }
+          const level = hits.some((item) => item.level === 'primary') ? 'primary' : 'secondary';
+          const frequency = df.get(`${target.facet}:${target.tagId}`) || 0;
+          const weight = 1 + Math.log((entries.length + 1) / (frequency + 1));
+          score += weight * (level === 'primary' ? 1.15 : 1);
+          matched.push({ ...target, level });
+        }
+        if (!matched.length) continue;
+        ranked.push({
+          entry,
+          score: Number(score.toFixed(4)),
+          matched: matched.map(({ facet, tagId, label, level }) => ({ facet, tagId, label, level })),
+          missing: missing.map(({ facet, tagId, label }) => ({ facet, tagId, label })),
+        });
+      }
+      ranked.sort((a, b) => b.score - a.score || a.entry.order - b.entry.order);
+      return ranked.slice(0, Math.max(0, Number(limit) || 6));
+    };
+
     /**
      * 把商品摘要轉成搜尋 index。searchText 應包含名稱、SKU、分類、甲型、
      * 描述與所有標籤；列表頁與卡片頁都必須用同一組文字。
@@ -444,6 +826,27 @@
           product.nailShapeOptions ??
           String(product.nailShape || '').split(/[、,，/|]+/),
       );
+      const categoryValue = String(input.category ?? product.category ?? '');
+      const categoryId = String(
+        input.categoryId ??
+          product.categoryId ??
+          (taxonomy ? taxonomy.resolveCategoryId(categoryValue) : ''),
+      );
+      const shapeIds = Array.isArray(input.shapeIds ?? product.shapeIds)
+        ? [...new Set((input.shapeIds ?? product.shapeIds).map(String).filter(Boolean))]
+        : taxonomy
+          ? taxonomy.shapeIdsFrom(shapes)
+          : [];
+      const rawProfile = input.tagProfile ?? product.tagProfile;
+      const profileItems = rawProfile
+        ? profileItemsFromRaw(rawProfile)
+        : profileItemsFromLegacy(primaryTags, secondaryTags);
+      const profileStatus = rawProfile
+        ? String(rawProfile.status || 'draft')
+        : profileItems.length
+          ? 'legacy'
+          : 'missing';
+      const profileApproved = profileStatus === 'approved';
       const searchText =
         input.searchText ??
         product.searchText ??
@@ -466,8 +869,14 @@
         primaryTags: new Set(primaryTags),
         secondaryTags: new Set(secondaryTags),
         price: Number(input.price ?? product.price ?? product.priceTwd ?? 0),
-        category: String(input.category ?? product.category ?? ''),
+        category: categoryValue,
+        categoryId,
         shapes,
+        shapeIds,
+        tagProfile: rawProfile || null,
+        profileItems,
+        profileStatus,
+        profileApproved,
         order: Number(input.order ?? product.order ?? 0),
       };
     };
@@ -524,6 +933,11 @@
       normalizeAiPayload,
       entryFrom,
       matchesState,
+      matchesStateV1: matchesState,
+      normalizeQueryV2,
+      matchesQueryV2,
+      searchV2,
+      findSimilarV2,
       sortEntries,
     };
   }

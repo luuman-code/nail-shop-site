@@ -2,6 +2,13 @@
 (function () {
   const grid = document.getElementById('shopGrid');
   if (!grid) return;
+  // qv=2（以及沒有舊查詢參數的新連結）交給 shop-v2.js；舊連結保留 V1 語意。
+  const bootParams = new URLSearchParams(location.search);
+  const legacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
+  const bootV2 =
+    bootParams.get('qv') === '2' ||
+    (bootParams.get('qv') !== '1' && !legacyKeys.some((key) => bootParams.has(key)));
+  if (bootV2) return;
   const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
 
   const PAGE_SIZE = 12;
@@ -572,6 +579,7 @@
     // 保留行銷來源參數，讓 engagement.js 在商店頁重寫網址後仍讀得到。
     const incoming = new URLSearchParams(location.search);
     if (incoming.get('view') === 'list') params.set('view', 'list');
+    if (incoming.get('qv') === '1') params.set('qv', '1');
     for (const key of [
       'utm_source',
       'utm_medium',
@@ -592,6 +600,24 @@
     history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
     const cardEntry = document.getElementById('shopCardEntry');
     if (cardEntry) cardEntry.href = '/shop/cards/';
+    const imageLink = document.getElementById('shopImageSearchLink');
+    if (imageLink) {
+      const [priceMin, priceMax] = state.price
+        ? String(state.price).split('-').map(Number)
+        : [null, null];
+      const hard = {
+        categoryIds: state.category ? [state.category] : [],
+        shapeIds: state.shape ? [state.shape] : [],
+        priceMin: Number.isFinite(priceMin) ? priceMin : null,
+        priceMax: Number.isFinite(priceMax) ? priceMax : null,
+      };
+      const params = new URLSearchParams();
+      if (hard.categoryIds.length || hard.shapeIds.length || hard.priceMin != null || hard.priceMax != null) {
+        params.set('q2', JSON.stringify({ version: 2, hard }));
+      }
+      params.set('from', 'shop');
+      imageLink.href = `/image-search/${params.toString() ? `?${params.toString()}` : ''}`;
+    }
   }
 
   function matches(item) {

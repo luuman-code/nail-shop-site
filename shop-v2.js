@@ -1,0 +1,1373 @@
+/* 商店列表 Query V2：分面篩選、AI 找款、相近款與補款入口。
+   舊的 ?primary= / ?secondary= / ?q= / ?ai= 連結仍交給 shop.js 的 V1 相容路徑。 */
+(function () {
+  const grid = document.getElementById('shopGrid');
+  if (!grid) return;
+
+  const params = new URLSearchParams(location.search);
+  const legacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
+  const isV2 =
+    params.get('qv') === '2' ||
+    (params.get('qv') !== '1' && !legacyKeys.some((key) => params.has(key)));
+  if (!isV2) return;
+
+  const catalogEl = document.getElementById('shopSearchCatalog');
+  let catalog = null;
+  try {
+    catalog = catalogEl ? JSON.parse(catalogEl.textContent || '') : null;
+  } catch {
+    catalog = null;
+  }
+  if (!catalog?.products || !window.MellowSearchEngine) return;
+
+  const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
+  const PAGE_SIZE = 12;
+  const SIMILAR_LIMIT = Math.max(1, Number(catalog.config?.similarLimit) || 6);
+  const SPARSE_LIMIT = Math.max(0, Number(catalog.config?.sparseLimit) || 3);
+  const el = (tag, props = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props || {})) {
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = value;
+      else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
+      else if (value !== false && value != null) node.setAttribute(key, value);
+    }
+    for (const child of children.flat()) if (child != null) node.append(child.nodeType ? child : document.createTextNode(String(child)));
+    return node;
+  };
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const items = [...grid.querySelectorAll('.shop-item')];
+  const itemBySku = new Map(items.map((item) => [item.dataset.sku, item]));
+  const taxonomy = catalog.taxonomy || {};
+  const facets = catalog.facets || [];
+  const facetById = new Map(facets.map((facet) => [facet.id, facet]));
+  const tagById = new Map();
+  for (const tag of taxonomy.tags || []) tagById.set(tag.id, tag);
+  for (const family of taxonomy.colorFamilies || []) {
+    if (!tagById.has(family.id)) tagById.set(family.id, { id: family.id, label: family.label, facet: 'color' });
+  }
+  const shapeById = new Map((taxonomy.shapes || []).map((shape) => [shape.id, shape]));
+  const categoryById = new Map((taxonomy.categories || []).map((category) => [category.id, category]));
+  const families = (taxonomy.colorFamilies || []).slice();
+  const ai = {
+    button: document.getElementById('shopAiButton'),
+    label: document.getElementById('shopAiLabel'),
+    count: document.getElementById('shopAiCount'),
+    help: document.getElementById('shopAiHelp'),
+    result: document.getElementById('shopAiResult'),
+    explain: document.getElementById('shopAiExplain'),
+    tags: document.getElementById('shopAiTags'),
+    clear: document.getElementById('shopAiClear'),
+  };
+  const input = {
+    search: document.getElementById('shopSearch'),
+    category: document.getElementById('shopCategory'),
+    shape: document.getElementById('shopShape'),
+    price: document.getElementById('shopPrice'),
+    sort: document.getElementById('shopSort'),
+  };
+  const engine = window.MellowSearchEngine.createEngine({
+    tagGroups: taxonomy.groups || [],
+    taxonomy,
+    products: catalog.products,
+    categories: (taxonomy.categories || []).map((category) => category.label),
+    shapes: (taxonomy.shapes || []).map((shape) => shape.label),
+    allowUnapprovedProfiles: false,
+  });
+  const entries = catalog.products.map((product, order) =>
+    engine.entryFrom({
+      item: product,
+      product,
+      order,
+      shapes: product.shapes || [],
+      searchText: product.searchText || '',
+    }),
+  );
+  const entryBySku = new Map(entries.map((entry) => [entry.sku, entry]));
+  const emptyFacets = () =>
+    Object.fromEntries(['color', 'style', 'motif', 'technique', 'finish', 'occasion'].map((facet) => [
+      facet,
+      { tags: [], match: 'any', mode: facet === 'color' ? 'dominant' : 'any' },
+    ]));
+  const emptyQuery = () => ({
+    version: 2,
+    hard: { categoryIds: [], shapeIds: [], priceMin: null, priceMax: null },
+    facets: emptyFacets(),
+    exclude: {},
+    text: '',
+    sort: 'featured',
+  });
+  const state = {
+    query: emptyQuery(),
+    q: '',
+    aiInfo: null,
+    page: 1,
+    showSimilar: false,
+  };
+  const panels = [];
+  let shopEmpty = document.getElementById('shopEmpty');
+  let extras = document.getElementById('shopV2Extras');
+  let facetDialog = null;
+  let facetDialogPanel = null;
+  let mobileCount = null;
+  let aiQuota = null;
+  let aiLoading = false;
+  let aiNotice = '';
+  let aiSetup = false;
+  let aiResetTimer = 0;
+  let restockDialog = null;
+  let restockMessage = null;
+  let restockButton = null;
+  let searchTimer = 0;
+  let lastResultCount = 0;
+  let lastSparseReport = '';
+  let lastSimilarReport = '';
+  let activeIframeSource = 'shop_list';
+
+  const facetLabel = (id) => facetById.get(id)?.label || id;
+  const tagLabel = (id) => tagById.get(id)?.label || id;
+  const shapeLabel = (id) => shapeById.get(id)?.label || id;
+  const categoryLabel = (id) => categoryById.get(id)?.label || id;
+  const labelFor = (id) => tagLabel(id) || shapeLabel(id) || categoryLabel(id) || id;
+
+  function priceRange(query) {
+    const min = query.hard?.priceMin;
+    const max = query.hard?.priceMax;
+    if (min == null && max == null) return '';
+    return `${min ?? 0}-${max ?? 999999}`;
+  }
+
+  function priceRangeLabel(value) {
+    if (!value) return '全部價格';
+    const [min, max] = String(value).split('-').map(Number);
+    if (min === 0 && max >= 999999) return '全部價格';
+    if (min === 0) return `NT$${max} 以下`;
+    if (max >= 999999) return `NT$${min} 以上`;
+    return `NT$${min}–${max}`;
+  }
+
+  function hasQueryConditions(query) {
+    if (!query) return false;
+    if (query.text) return true;
+    if (query.hard.categoryIds.length || query.hard.shapeIds.length) return true;
+    if (query.hard.priceMin != null || query.hard.priceMax != null) return true;
+    if (Object.keys(query.exclude || {}).length) return true;
+    return Object.values(query.facets || {}).some((facet) => facet.tags.length > 0);
+  }
+
+  function hardForImageLink(query) {
+    return {
+      categoryIds: [...(query.hard?.categoryIds || [])],
+      shapeIds: [...(query.hard?.shapeIds || [])],
+      priceMin: query.hard?.priceMin ?? null,
+      priceMax: query.hard?.priceMax ?? null,
+    };
+  }
+
+  function syncImageSearchLink() {
+    const link = document.getElementById('shopImageSearchLink');
+    if (!link) return;
+    const hard = hardForImageLink(state.query);
+    const params = new URLSearchParams();
+    if (hard.categoryIds.length || hard.shapeIds.length || hard.priceMin != null || hard.priceMax != null) {
+      params.set('q2', JSON.stringify({ version: 2, hard }));
+    }
+    params.set('from', 'shop');
+    link.href = `/image-search/${params.toString() ? `?${params.toString()}` : ''}`;
+  }
+
+  function hasActiveState() {
+    return Boolean(state.aiInfo || state.q || hasQueryConditions(state.query) || state.query.sort !== 'featured');
+  }
+
+  function looksLikePii(value) {
+    const text = String(value || '');
+    return (
+      /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(text) ||
+      /(?<!\d)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
+      /(?<!\d)\d{9,}(?!\d)/.test(text)
+    );
+  }
+
+  function normalizeQuery(query = state.query) {
+    return engine.normalizeQueryV2(query) || emptyQuery();
+  }
+
+  function markManual() {
+    state.aiInfo = null;
+    state.showSimilar = false;
+    aiNotice = '';
+  }
+
+  function conditionChips(query) {
+    const chips = [];
+    for (const id of query.hard?.categoryIds || []) chips.push(`分類：${categoryLabel(id)}`);
+    for (const id of query.hard?.shapeIds || []) chips.push(`甲型：${shapeLabel(id)}`);
+    if (query.hard?.priceMin != null || query.hard?.priceMax != null) chips.push(`價格：${priceRange(query)}`);
+    for (const facet of facets) {
+      const spec = query.facets?.[facet.id];
+      if (!spec?.tags?.length) continue;
+      const mode = facet.id === 'color' && spec.mode === 'any' ? '（含搭配色）' : '';
+      const match = spec.match === 'all' ? '（都要具備）' : '（任選）';
+      chips.push(`${facet.label}${mode}${match}：${spec.tags.map(tagLabel).join('、')}`);
+    }
+    for (const [facet, spec] of Object.entries(query.exclude || {})) {
+      if (!spec.tags?.length) continue;
+      chips.push(`排除${facetLabel(facet)}：${spec.tags.map(tagLabel).join('、')}`);
+    }
+    if (query.text) chips.push(`關鍵字：${query.text}`);
+    if (query.sort && query.sort !== 'featured') {
+      chips.push(`排序：${input.sort?.querySelector(`option[value="${query.sort}"]`)?.textContent || query.sort}`);
+    }
+    return chips;
+  }
+
+  function renderAiResult() {
+    if (!ai.result) return;
+    const active = Boolean(state.aiInfo);
+    ai.result.hidden = !active;
+    if (!active) return;
+    if (ai.explain) {
+      const note = state.aiInfo.unresolved?.length
+        ? `（有 ${state.aiInfo.unresolved.length} 個詞彙未能對應，已忽略）`
+        : '';
+      ai.explain.textContent = `${state.aiInfo.explanation || '已將你的描述轉成搜尋條件。'}${note}`;
+    }
+    if (!ai.tags) return;
+    ai.tags.replaceChildren(
+      ...conditionChips(state.query).map((label) => el('span', { class: 'tag-chip shop-ai-condition' }, label)),
+    );
+    ai.tags.hidden = !ai.tags.childElementCount;
+  }
+
+  function aiApiBase() {
+    return String(
+      window.MellowEngagement?.apiBase ||
+        document.querySelector('meta[name="mellow-api"]')?.content ||
+        'https://order.saas.cab',
+    ).replace(/\/+$/, '');
+  }
+
+  function aiQuotaMessage() {
+    if (!aiQuota) return '正在確認今日 AI 次數…';
+    if (!aiQuota.available) return 'AI 搜尋目前無法使用。';
+    if (!aiQuota.allowed) {
+      if (aiQuota.reason === 'network') return '此網路今天的 AI 搜尋次數已用完，明天再試。';
+      if (aiQuota.reason === 'global') return '今日 AI 搜尋總量已滿，請明天再試。';
+      return '今天的 AI 搜尋次數已用完，明天 00:00 重置。';
+    }
+    return 'AI 會把你的描述轉成顏色、風格、圖案、工藝、質感與場合等搜尋條件；每天 2 次。';
+  }
+
+  function paintAiButton() {
+    if (!ai.button) return;
+    const engaged = Boolean(window.MellowEngagement?.enabled && window.MellowEngagement?.visitorId);
+    const active = Boolean(engaged && aiQuota?.available && aiQuota?.allowed && !aiLoading);
+    ai.button.disabled = !active;
+    ai.button.dataset.loading = aiLoading ? 'true' : 'false';
+    if (aiLoading) ai.button.setAttribute('aria-busy', 'true');
+    else ai.button.removeAttribute('aria-busy');
+    if (ai.label) ai.label.textContent = aiLoading ? 'AI 理解中…' : 'AI 幫我找';
+    if (ai.count) {
+      ai.count.textContent =
+        engaged && aiQuota?.available && Number.isFinite(Number(aiQuota.remaining))
+          ? `${Math.max(0, Number(aiQuota.remaining))}/${aiQuota.limit || 2}`
+          : '';
+    }
+    if (ai.help) {
+      if (aiNotice) ai.help.textContent = aiNotice;
+      else if (aiLoading) ai.help.textContent = 'AI 正在理解你的描述…';
+      else if (!engaged) ai.help.textContent = 'AI 搜尋只在正式商店提供。';
+      else ai.help.textContent = aiQuotaMessage();
+    }
+    ai.button.title = ai.help?.textContent || '';
+  }
+
+  function scheduleAiReset(resetAt) {
+    window.clearTimeout(aiResetTimer);
+    const delay = Number(resetAt) - Date.now() + 1000;
+    if (!Number.isFinite(delay) || delay <= 0 || delay >= 2147483000) return;
+    aiResetTimer = window.setTimeout(() => refreshAiQuota(), delay);
+  }
+
+  function updateAiQuota(usage) {
+    if (!usage) return;
+    aiQuota = { ...usage, available: true };
+    scheduleAiReset(usage.resetAt);
+  }
+
+  async function refreshAiQuota() {
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled || !eng?.visitorId) {
+      aiQuota = null;
+      paintAiButton();
+      return;
+    }
+    try {
+      const res = await fetch(
+        `${aiApiBase()}/api/public/ai-search/quota?visitorId=${encodeURIComponent(eng.visitorId)}`,
+        {
+          credentials: 'include',
+          headers: { 'X-Warehouse': '1' },
+          cache: 'no-store',
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '無法取得 AI 搜尋次數');
+      aiQuota = data;
+      aiNotice = '';
+      scheduleAiReset(data.resetAt);
+    } catch {
+      aiQuota = { available: false, allowed: false };
+      aiNotice = '目前無法確認 AI 搜尋次數，請稍後重新整理。';
+    }
+    paintAiButton();
+  }
+
+  function applyAiResult(result, usage, rawQuery) {
+    const query = result?.query ? engine.normalizeQueryV2(result.query) : null;
+    if (!result?.applied || !query || !hasQueryConditions(query)) {
+      updateAiQuota(usage);
+      aiNotice = String(result?.explanation || 'AI 沒有找到可對應的搜尋條件，請換個說法試試。').slice(0, 200);
+      paintAiButton();
+      track('ai_search_failure', { query: rawQuery, errorType: 'no_filter' });
+      return;
+    }
+    state.query = query;
+    state.q = rawQuery;
+    state.showSimilar = false;
+    state.aiInfo = {
+      explanation: String(result.explanation || '').slice(0, 400),
+      unresolved: Array.isArray(result.unresolved) ? result.unresolved.slice(0, 8) : [],
+    };
+    state.page = 1;
+    aiNotice = '';
+    if (input.search) input.search.value = rawQuery;
+    updateAiQuota(usage);
+    syncInputs();
+    render();
+    track('ai_search', { query: rawQuery, results: lastResultCount, contractVersion: 2 });
+  }
+
+  async function runAiSearch() {
+    if (aiLoading) return;
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled || !eng?.visitorId) {
+      aiNotice = 'AI 搜尋只在正式商店提供。';
+      paintAiButton();
+      return;
+    }
+    if (!aiQuota?.available || !aiQuota?.allowed) {
+      aiNotice = aiQuotaMessage();
+      paintAiButton();
+      return;
+    }
+    const rawQuery = String(input.search?.value || '').trim();
+    const length = [...rawQuery].length;
+    if (length < 2) {
+      aiNotice = '請先輸入至少 2 個字的商品描述。';
+      paintAiButton();
+      input.search?.focus();
+      return;
+    }
+    if (length > 80) {
+      aiNotice = 'AI 搜尋最多 80 個字。';
+      paintAiButton();
+      return;
+    }
+    aiLoading = true;
+    aiNotice = '';
+    paintAiButton();
+    track('ai_search_start', { query: rawQuery, quotaRemaining: Number(aiQuota.remaining) || undefined });
+    let res;
+    let raw = '';
+    try {
+      res = await fetch(`${aiApiBase()}/api/public/ai-search`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
+        body: JSON.stringify({ visitorId: eng.visitorId, query: rawQuery, contractVersion: 2 }),
+      });
+      raw = await res.text();
+    } catch {
+      aiLoading = false;
+      paintAiButton();
+      aiNotice = 'AI 搜尋連線失敗，請稍後再試。';
+      track('ai_search_failure', { query: rawQuery, errorType: 'network' });
+      return;
+    }
+    let data = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      data = {};
+    }
+    if (data.usage) updateAiQuota(data.usage);
+    if (!res.ok) {
+      track('ai_search_failure', {
+        query: rawQuery,
+        errorType: 'http',
+        httpStatus: res.status,
+        quotaRefunded: Boolean(data.usage?.refunded),
+      });
+      aiNotice = data.error || 'AI 搜尋暫時無法使用，請稍後再試。';
+    } else if (!data.result) {
+      track('ai_search_failure', { query: rawQuery, errorType: 'empty_result' });
+      aiNotice = 'AI 沒有回傳可用的搜尋條件，請換個說法試試。';
+    } else {
+      try {
+        applyAiResult(data.result, data.usage, rawQuery);
+      } catch (error) {
+        console.error('[AI 搜尋] 套用條件失敗', error);
+        aiNotice = 'AI 搜尋結果無法套用，請稍後再試。';
+      }
+    }
+    aiLoading = false;
+    paintAiButton();
+  }
+
+  function setupAiSearch() {
+    if (aiSetup || !ai.button) return;
+    aiSetup = true;
+    ai.button.addEventListener('click', runAiSearch);
+    ai.clear?.addEventListener('click', clearFilters);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && aiQuota?.resetAt && Date.now() >= Number(aiQuota.resetAt)) refreshAiQuota();
+    });
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled) {
+      paintAiButton();
+      return;
+    }
+    paintAiButton();
+    Promise.resolve(eng.ready).catch(() => {}).then(() => refreshAiQuota());
+  }
+
+  function syncUrl() {
+    const next = new URLSearchParams(location.search);
+    for (const key of ['qv', 'q', 'q2', 'ai', 'page']) next.delete(key);
+    const active = hasActiveState();
+    if (active) {
+      next.set('qv', '2');
+      if (state.page > 1) next.set('page', String(state.page));
+      const display = state.q && !looksLikePii(state.q) ? state.q : '';
+      if (display) next.set('q', display);
+      if (state.aiInfo) {
+        next.set(
+          'ai',
+          JSON.stringify({
+            version: 2,
+            query: state.query,
+            explanation: state.aiInfo.explanation || '',
+            unresolved: state.aiInfo.unresolved || [],
+          }),
+        );
+      } else {
+        const queryForUrl = clone(state.query);
+        if (looksLikePii(queryForUrl.text)) queryForUrl.text = '';
+        if (hasQueryConditions(queryForUrl) || queryForUrl.sort !== 'featured') {
+          next.set('q2', JSON.stringify(queryForUrl));
+        }
+      }
+    }
+    const url = `${location.pathname}${next.toString() ? `?${next.toString()}` : ''}${location.hash || ''}`;
+    history.replaceState(null, '', url);
+    const cardLink = document.getElementById('shopCardEntry');
+    if (cardLink) {
+      const cardParams = new URLSearchParams(next);
+      cardParams.delete('view');
+      cardLink.href = `/shop/cards/${cardParams.toString() ? `?${cardParams.toString()}` : ''}`;
+    }
+    syncImageSearchLink();
+  }
+
+  function readUrl() {
+    state.page = Math.max(1, Number(params.get('page')) || 1);
+    state.showSimilar = false;
+    state.q = params.get('q') || '';
+    state.aiInfo = null;
+    let query = emptyQuery();
+    const q2 = params.get('q2');
+    const aiRaw = params.get('ai');
+    if (q2) {
+      try {
+        query = engine.normalizeQueryV2(JSON.parse(q2)) || query;
+      } catch {
+        query = emptyQuery();
+      }
+    } else if (aiRaw) {
+      try {
+        const parsed = JSON.parse(aiRaw);
+        if (parsed?.version === 2) {
+          query = engine.normalizeQueryV2(parsed.query) || query;
+          state.aiInfo = {
+            explanation: String(parsed.explanation || '').slice(0, 400),
+            unresolved: Array.isArray(parsed.unresolved) ? parsed.unresolved.slice(0, 8) : [],
+          };
+        }
+      } catch {
+        state.aiInfo = null;
+      }
+    } else if (state.q) {
+      query.text = state.q.trim().slice(0, 80);
+    }
+    state.query = query;
+    if (!state.q && query.text) state.q = query.text;
+  }
+
+  function syncInputs() {
+    if (input.search) input.search.value = state.q;
+    if (input.shape) {
+      const shapes = state.query.hard.shapeIds;
+      input.shape.value = shapes.length === 1 ? shapes[0] : '';
+    }
+    if (input.sort) input.sort.value = state.query.sort || 'featured';
+    if (input.price) {
+      input.price.querySelectorAll('option[data-custom-price]').forEach((option) => option.remove());
+      const value = priceRange(state.query);
+      const hasOption = [...input.price.options].some((option) => option.value === value);
+      if (value && !hasOption) {
+        const option = new Option(priceRangeLabel(value), value);
+        option.dataset.customPrice = '1';
+        input.price.append(option);
+      }
+      input.price.value = value;
+    }
+  }
+
+  function setupShapeOptions() {
+    if (!input.shape) return;
+    input.shape.replaceChildren(
+      el('option', { value: '' }, '全部甲型'),
+      ...(taxonomy.shapes || [])
+        .filter((shape) => shape.status !== 'deprecated' && shape.id !== 'shape-unknown')
+        .map((shape) => el('option', { value: shape.id }, shape.label)),
+    );
+    const label = input.category?.closest('.shop-filter');
+    if (label) label.style.display = 'none';
+  }
+
+  function setupLegacyUiHidden() {
+    document.querySelectorAll('.shop-quick-tags').forEach((node) => (node.style.display = 'none'));
+    document.querySelectorAll('.shop-tag-panel').forEach((node) => (node.style.display = 'none'));
+    const mobile = document.querySelector('.shop-tag-mobile');
+    if (mobile) mobile.style.display = 'none';
+    document.querySelectorAll('.shop-tag-dialog').forEach((node) => (node.style.display = 'none'));
+  }
+
+  function countForQuery(query) {
+    return engine.searchV2(entries, query).length;
+  }
+
+  function facetTagButton(facetId, id, { family = false } = {}) {
+    return el(
+      'button',
+      {
+        type: 'button',
+        class: 'tag-chip shop-facet-chip',
+        'data-facet-tag': id,
+        'data-facet-id': facetId,
+        ...(family ? { 'data-family': '1' } : {}),
+        'aria-pressed': 'false',
+        title: tagLabel(id),
+      },
+      tagLabel(id),
+      el('span', { class: 'tag-chip__count', 'data-facet-count': '1' }, '…'),
+    );
+  }
+
+  function buildFacetPanel({ dialog = false } = {}) {
+    const wrap = el('div', { class: `shop-facet-panel${dialog ? ' shop-facet-panel--dialog' : ''}` });
+    wrap.append(
+      el(
+        'div',
+        { class: 'shop-facet-intro' },
+        el('div', {}, el('strong', {}, '找款式'), el('p', { class: 'small muted' }, '同一分面可複選：預設任選其一，也可切換為都要具備；不同分面會同時符合。顏色可選只看主色或包含搭配色。')),
+        el('button', { type: 'button', class: 'btn btn--sm', 'data-facet-clear-all': '1' }, '清除全部條件'),
+      ),
+    );
+    const gridEl = el('div', { class: 'shop-facet-grid' });
+    for (const facet of facets) {
+      const card = el('section', { class: 'shop-tag-layer shop-facet-card', 'data-facet-card': facet.id });
+      const head = el(
+        'div',
+        { class: 'shop-tag-layer__head' },
+        el('div', {}, el('h3', {}, facet.label), el('p', { class: 'small muted', 'data-facet-summary': facet.id }, '尚未選擇')),
+        el('button', { type: 'button', class: 'btn btn--sm', 'data-facet-clear': facet.id }, '清除'),
+      );
+      card.append(head);
+      const controls = el('div', { class: 'shop-facet-controls' });
+      if (facet.id === 'color') {
+        controls.append(
+          el(
+            'div',
+            { class: 'shop-facet-toggle', 'data-color-mode-wrap': '1' },
+            el('span', { class: 'small muted' }, '顏色比對'),
+            el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-color-mode': 'dominant', 'aria-pressed': 'false' }, '只看主色'),
+            el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-color-mode': 'any', 'aria-pressed': 'false' }, '含搭配色'),
+          ),
+        );
+      }
+      controls.append(
+        el(
+          'div',
+          { class: 'shop-facet-toggle', 'data-facet-match-wrap': facet.id, hidden: true },
+          el('span', { class: 'small muted' }, '同分面多選'),
+          el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-facet-match': 'any', 'aria-pressed': 'false' }, '任選其一'),
+          el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-facet-match': 'all', 'aria-pressed': 'false' }, '都要具備'),
+        ),
+      );
+      card.append(controls);
+      const tags = el('div', { class: 'shop-facet-tags' });
+      if (facet.id === 'color') {
+        families.forEach((family) => tags.append(facetTagButton('color', family.id, { family: true })));
+      }
+      facet.tags.forEach((tag) => tags.append(facetTagButton(facet.id, tag.id)));
+      card.append(tags);
+      gridEl.append(card);
+    }
+    wrap.append(gridEl);
+    panels.push(wrap);
+    return wrap;
+  }
+
+  function onFacetClick(event) {
+    const clearAll = event.target.closest('[data-facet-clear-all]');
+    if (clearAll) {
+      clearFilters();
+      return;
+    }
+    const clear = event.target.closest('[data-facet-clear]');
+    if (clear) {
+      const facet = clear.dataset.facetClear;
+      state.query.facets[facet].tags = [];
+      markManual();
+      state.page = 1;
+      render();
+      track('filter', { dimension: facet, value: 'clear' });
+      return;
+    }
+    const match = event.target.closest('[data-facet-match]');
+    if (match) {
+      const facet = match.closest('[data-facet-match-wrap]')?.dataset.facetMatchWrap;
+      if (!facet) return;
+      state.query.facets[facet].match = match.dataset.facetMatch === 'all' ? 'all' : 'any';
+      markManual();
+      state.page = 1;
+      render();
+      track('filter', { dimension: `${facet}.match`, value: state.query.facets[facet].match });
+      return;
+    }
+    const mode = event.target.closest('[data-color-mode]');
+    if (mode) {
+      state.query.facets.color.mode = mode.dataset.colorMode === 'any' ? 'any' : 'dominant';
+      markManual();
+      state.page = 1;
+      render();
+      track('filter', { dimension: 'color.mode', value: state.query.facets.color.mode });
+      return;
+    }
+    const tag = event.target.closest('[data-facet-tag]');
+    if (!tag) return;
+    const facet = tag.dataset.facetId;
+    const value = tag.dataset.facetTag;
+    const list = state.query.facets[facet].tags;
+    const index = list.indexOf(value);
+    if (index >= 0) list.splice(index, 1);
+    else list.push(value);
+    state.query = normalizeQuery(state.query);
+    markManual();
+    state.page = 1;
+    render();
+    track('tag_filter', {
+      tag: value,
+      facet,
+      selected: state.query.facets[facet].tags.includes(value),
+      contractVersion: 2,
+    });
+  }
+
+  function paintFacets(strictCount) {
+    const counts = new Map();
+    const getCount = (facetId, tagId) => {
+      const key = `${facetId}:${tagId}`;
+      if (counts.has(key)) return counts.get(key);
+      const query = clone(state.query);
+      const list = query.facets[facetId].tags;
+      if (!list.includes(tagId)) list.push(tagId);
+      const count = countForQuery(query);
+      counts.set(key, count);
+      return count;
+    };
+    for (const panel of panels) {
+      panel.querySelectorAll('[data-facet-card]').forEach((card) => {
+        const facetId = card.dataset.facetCard;
+        const spec = state.query.facets[facetId];
+        const selected = spec?.tags || [];
+        card.querySelectorAll('[data-facet-tag]').forEach((button) => {
+          const pressed = selected.includes(button.dataset.facetTag);
+          button.setAttribute('aria-pressed', String(pressed));
+          const countEl = button.querySelector('[data-facet-count]');
+          if (countEl) countEl.textContent = String(getCount(facetId, button.dataset.facetTag));
+        });
+        const summary = card.querySelector('[data-facet-summary]');
+        if (summary) {
+          const labels = selected.map(tagLabel);
+          summary.textContent = labels.length ? `已選：${labels.join('、')}` : '尚未選擇';
+        }
+        const matchWrap = card.querySelector('[data-facet-match-wrap]');
+        if (matchWrap) matchWrap.hidden = selected.length < 2;
+        card.querySelectorAll('[data-facet-match]').forEach((button) => {
+          button.setAttribute('aria-pressed', String((spec?.match || 'any') === button.dataset.facetMatch));
+        });
+        card.querySelectorAll('[data-color-mode]').forEach((button) => {
+          button.setAttribute('aria-pressed', String((spec?.mode || 'dominant') === button.dataset.colorMode));
+        });
+      });
+    }
+    const selectedTagCount = Object.values(state.query.facets).reduce((sum, facet) => sum + facet.tags.length, 0);
+    if (mobileCount) {
+      const count = selectedTagCount +
+        state.query.hard.categoryIds.length +
+        state.query.hard.shapeIds.length +
+        (state.query.hard.priceMin != null || state.query.hard.priceMax != null ? 1 : 0) +
+        Object.keys(state.query.exclude || {}).length;
+      mobileCount.textContent = String(count);
+      mobileCount.hidden = count === 0;
+    }
+    if (restockButton) restockButton.dataset.strictCount = String(strictCount);
+  }
+
+  function renderSelectedChips() {
+    const box = document.getElementById('shopSelected');
+    if (!box) return;
+    const nodes = [];
+    const chip = (label, onRemove) =>
+      el('button', { type: 'button', class: 'tag-chip shop-selected-chip', onclick: onRemove }, `${label} ×`);
+    for (const facet of ['color', 'style', 'motif', 'technique', 'finish', 'occasion']) {
+      const spec = state.query.facets[facet];
+      if (!spec?.tags?.length) continue;
+      nodes.push(el('span', { class: 'shop-selected__label' }, `${facetLabel(facet)}${facet === 'color' && spec.mode === 'any' ? '（含搭配色）' : ''}：`));
+      for (const id of spec.tags) {
+        nodes.push(chip(tagLabel(id), () => {
+          state.query.facets[facet].tags = state.query.facets[facet].tags.filter((value) => value !== id);
+          markManual();
+          state.page = 1;
+          render();
+        }));
+      }
+    }
+    for (const id of state.query.hard.categoryIds) {
+      nodes.push(chip(`分類：${categoryLabel(id)}`, () => {
+        state.query.hard.categoryIds = [];
+        markManual();
+        state.page = 1;
+        render();
+      }));
+    }
+    for (const id of state.query.hard.shapeIds) {
+      nodes.push(chip(`甲型：${shapeLabel(id)}`, () => {
+        state.query.hard.shapeIds = state.query.hard.shapeIds.filter((value) => value !== id);
+        markManual();
+        state.page = 1;
+        render();
+      }));
+    }
+    if (state.query.hard.priceMin != null || state.query.hard.priceMax != null) {
+      nodes.push(chip(`價格：${priceRange(state.query)}`, () => {
+        state.query.hard.priceMin = null;
+        state.query.hard.priceMax = null;
+        markManual();
+        state.page = 1;
+        render();
+      }));
+    }
+    for (const [facet, spec] of Object.entries(state.query.exclude || {})) {
+      for (const id of spec.tags) {
+        nodes.push(chip(`排除${facetLabel(facet)}：${tagLabel(id)}`, () => {
+          state.query.exclude[facet].tags = state.query.exclude[facet].tags.filter((value) => value !== id);
+          if (!state.query.exclude[facet].tags.length) delete state.query.exclude[facet];
+          markManual();
+          state.page = 1;
+          render();
+        }));
+      }
+    }
+    if (state.query.text) {
+      nodes.push(chip(`關鍵字：${state.query.text}`, () => {
+        state.query.text = '';
+        state.q = '';
+        if (input.search) input.search.value = '';
+        markManual();
+        state.page = 1;
+        render();
+      }));
+    }
+    if (state.query.sort !== 'featured') {
+      nodes.push(chip(`排序：${input.sort?.querySelector(`option[value="${state.query.sort}"]`)?.textContent || state.query.sort}`, () => {
+        state.query.sort = 'featured';
+        markManual();
+        state.page = 1;
+        render();
+      }));
+    }
+    box.replaceChildren(...nodes);
+    box.hidden = nodes.length === 0;
+  }
+
+  function renderPager(total, totalPages) {
+    const pager = document.getElementById('shopPager');
+    if (!pager) return;
+    pager.replaceChildren();
+    if (!total) return;
+    const go = (page) => {
+      state.page = page;
+      render();
+      track('pagination', { value: page });
+      document.getElementById('shopGrid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    pager.append(
+      el('button', { type: 'button', class: 'btn btn--sm', disabled: state.page <= 1, onclick: () => go(state.page - 1) }, '← 上一頁'),
+      el('span', { class: 'small muted', 'aria-current': 'page' }, `第 ${state.page} / ${Math.max(1, totalPages)} 頁`),
+      el('button', { type: 'button', class: 'btn btn--sm', disabled: state.page >= totalPages, onclick: () => go(state.page + 1) }, '下一頁 →'),
+    );
+  }
+
+  function relaxVariants() {
+    const current = countForQuery(state.query);
+    if (current > SPARSE_LIMIT) return [];
+    const out = [];
+    const seen = new Set();
+    const push = (label, mutate) => {
+      const query = clone(state.query);
+      mutate(query);
+      const normalized = normalizeQuery(query);
+      const key = JSON.stringify(normalized);
+      if (seen.has(key)) return;
+      const count = countForQuery(normalized);
+      if (count <= current) return;
+      seen.add(key);
+      out.push({ label, count, query: normalized });
+    };
+    if (state.query.facets.color.mode === 'dominant') {
+      push('也包含搭配色', (query) => { query.facets.color.mode = 'any'; });
+    }
+    for (const facet of facets) {
+      const spec = state.query.facets[facet.id];
+      if (spec.tags.length > 1 && spec.match === 'all') {
+        push(`${facet.label}改為任選其一`, (query) => { query.facets[facet.id].match = 'any'; });
+      }
+    }
+    if (state.query.hard.priceMin != null || state.query.hard.priceMax != null) {
+      push('不限價格', (query) => { query.hard.priceMin = null; query.hard.priceMax = null; });
+    }
+    if (state.query.hard.shapeIds.length) {
+      push('不限甲型', (query) => { query.hard.shapeIds = []; });
+    }
+    if (state.query.hard.categoryIds.length) {
+      push('不限分類', (query) => { query.hard.categoryIds = []; });
+    }
+    if (state.query.text) {
+      push('不限制關鍵字', (query) => { query.text = ''; });
+    }
+    if (Object.keys(state.query.exclude || {}).length) {
+      push('移除排除條件', (query) => { query.exclude = {}; });
+    }
+    for (const facet of facets) {
+      if (state.query.facets[facet.id].tags.length) {
+        push(`不限${facet.label}`, (query) => { query.facets[facet.id].tags = []; });
+      }
+    }
+    if (out.length < 6) {
+      push('清除全部條件', (query) => {
+        const sort = query.sort;
+        Object.assign(query, emptyQuery());
+        query.sort = sort;
+      });
+    }
+    return out.slice(0, 6);
+  }
+
+  function similarReason(row) {
+    const pieces = (row.matched || []).slice(0, 3).map((hit) => `${facetLabel(hit.facet)}：${hit.label}`);
+    const missing = (row.missing || []).slice(0, 2).map((hit) => `${facetLabel(hit.facet)}：${hit.label}`);
+    const matchedText = pieces.length ? pieces.join('、') : '部分條件相近';
+    return missing.length ? `符合 ${matchedText}；未符合 ${missing.join('、')}` : `符合 ${matchedText}`;
+  }
+
+  function openRestockDialog() {
+    if (!restockDialog) return;
+    const conditions = document.getElementById('v2RestockConditions');
+    const message = document.getElementById('v2RestockMessage');
+    if (conditions) {
+      const lines = conditionChips(state.query);
+      conditions.replaceChildren(
+        el('p', { class: 'small muted' }, '提交的是目前搜尋條件，不是姓名、電話或 Email。'),
+        ...(lines.length
+          ? lines.map((line) => el('div', { class: 'shop-restock-condition' }, line))
+          : [el('div', { class: 'shop-restock-condition' }, '目前沒有指定條件')]),
+      );
+    }
+    if (message) message.textContent = '';
+    restockMessage = message;
+    activeIframeSource = 'shop_list';
+    if (typeof restockDialog.showModal === 'function') {
+      if (!restockDialog.open) restockDialog.showModal();
+    } else {
+      restockDialog.setAttribute('open', '');
+    }
+  }
+
+  async function submitRestock() {
+    if (!restockButton) return;
+    const eng = window.MellowEngagement;
+    if (!eng?.enabled || !eng?.visitorId) {
+      if (restockMessage) restockMessage.textContent = '目前無法取得訪客識別，請重新整理頁面後再試。';
+      return;
+    }
+    restockButton.disabled = true;
+    if (restockMessage) restockMessage.textContent = '';
+    try {
+      const res = await fetch(`${aiApiBase()}/api/public/restock-requests`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
+        body: JSON.stringify({
+          visitorId: eng.visitorId,
+          query: state.query,
+          source: activeIframeSource,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '補款需求無法送出');
+      if (restockMessage) restockMessage.textContent = data.merged
+        ? '已合併到相同條件的補款需求。'
+        : '已記錄你的補款需求，倉庫會把相同條件合併統計。';
+      track('restock_submit', { source: 'shop_list', strictCount: Number(restockButton.dataset.strictCount) || 0 });
+    } catch (error) {
+      if (restockMessage) restockMessage.textContent = error?.message || '補款需求無法送出';
+    } finally {
+      restockButton.disabled = false;
+    }
+  }
+
+  function buildRestockDialog() {
+    restockDialog = el(
+      'dialog',
+      { class: 'shop-restock-dialog', 'aria-labelledby': 'v2RestockTitle' },
+      el(
+        'div',
+        { class: 'shop-restock-dialog__head' },
+        el('div', {}, el('strong', { id: 'v2RestockTitle' }, '登記補款需求'), el('p', { class: 'small muted' }, '這不是到貨通知。我們只保存匿名的相同條件統計，也不收圖片或個人資料。')),
+        el('button', { type: 'button', class: 'btn btn--sm', 'data-v2-restock-close': '1' }, '關閉'),
+      ),
+      el('div', { class: 'shop-restock-dialog__body', id: 'v2RestockConditions' }),
+      el(
+        'div',
+        { class: 'shop-restock-dialog__foot' },
+        el('p', { class: 'small', id: 'v2RestockMessage', role: 'status' }),
+        el('button', { type: 'button', class: 'btn btn--primary', id: 'v2RestockSubmit' }, '送出補款需求'),
+      ),
+    );
+    document.body.append(restockDialog);
+    restockButton = restockDialog.querySelector('#v2RestockSubmit');
+    restockMessage = restockDialog.querySelector('#v2RestockMessage');
+    restockButton.addEventListener('click', submitRestock);
+    restockDialog.addEventListener('click', (event) => {
+      if (event.target === restockDialog || event.target.closest('[data-v2-restock-close]')) restockDialog.close?.();
+    });
+  }
+
+  function similarSection(similar) {
+    const cards = similar.map((row) => {
+      const original = itemBySku.get(row.entry.sku);
+      if (!original) return null;
+      const copy = original.cloneNode(true);
+      copy.hidden = false;
+      copy.removeAttribute('aria-hidden');
+      return el('article', { class: 'shop-similar-item', 'data-similar-sku': row.entry.sku },
+        el('p', { class: 'shop-similar-reason' }, `相近 · ${similarReason(row)}`),
+        copy,
+      );
+    }).filter(Boolean);
+    return el('section', { class: 'shop-similar-section', 'aria-label': '相近款' },
+      el('div', { class: 'shop-similar-section__head' },
+        el('h2', {}, `其他相近款（${cards.length} 款）`),
+        el('p', { class: 'small muted' }, '保留你選的硬條件，部分標籤不同；不是完全符合，也不計入上方結果數。'),
+      ),
+      el('div', { class: 'shop-similar-grid' }, ...cards),
+    );
+  }
+
+  function renderExtras(strict) {
+    if (!extras) return;
+    const sparse = strict.length <= SPARSE_LIMIT;
+    const similar = hasQueryConditions(state.query)
+      ? engine.findSimilarV2(entries, state.query, { limit: SIMILAR_LIMIT })
+      : [];
+    if (sparse) {
+      const sparseKey = JSON.stringify({ q: state.query, strict: strict.length, similar: similar.length });
+      if (sparseKey !== lastSparseReport) {
+        lastSparseReport = sparseKey;
+        track('search_sparse_results', {
+          strictCount: strict.length,
+          similarCount: similar.length,
+          contractVersion: 2,
+        });
+      }
+    }
+    if (!sparse && !state.showSimilar) {
+      if (!similar.length) {
+        extras.hidden = true;
+        extras.replaceChildren();
+        return;
+      }
+      extras.hidden = false;
+      extras.replaceChildren(el('button', {
+        type: 'button',
+        class: 'btn btn--sm shop-v2-more-similar',
+        onclick: () => {
+          state.showSimilar = true;
+          render();
+        },
+      }, `查看更多相近款（${similar.length} 款）`));
+      return;
+    }
+    const nodes = [];
+    if (sparse) {
+      nodes.push(el('p', { class: 'shop-v2-extras__lead' }, strict.length === 0
+        ? '目前沒有完全符合的款式。可以放寬一項條件，或看看相近款；相近款不計入嚴格結果。'
+        : `只有 ${strict.length} 款完全符合；下面先列完嚴格結果，再列相近款。`));
+    }
+    if (sparse) {
+      const relax = relaxVariants();
+      if (relax.length) {
+        nodes.push(el('div', { class: 'shop-v2-relax' },
+          el('strong', { class: 'small' }, '放寬條件（不會自動套用）'),
+          el('div', { class: 'shop-v2-relax__buttons' }, ...relax.map((variant) =>
+            el('button', {
+              type: 'button',
+              class: 'btn btn--sm',
+              onclick: () => {
+                state.query = variant.query;
+                markManual();
+                state.page = 1;
+                render();
+                track('relax_click', { label: variant.label, results: variant.count, contractVersion: 2 });
+              },
+            }, `${variant.label}（${variant.count} 款）`),
+          )),
+        ));
+      }
+    }
+    if (state.showSimilar && !sparse) {
+      nodes.push(el('p', { class: 'shop-v2-extras__lead' }, '以下為相近款，不是完全符合上方條件的結果。'));
+    }
+    if (similar.length) {
+      nodes.push(similarSection(similar));
+      const similarKey = JSON.stringify({ q: state.query, count: similar.length });
+      if (similarKey !== lastSimilarReport) {
+        lastSimilarReport = similarKey;
+        track('similar_view', { count: similar.length, contractVersion: 2 });
+      }
+    }
+    if (strict.length === 0) {
+      nodes.push(el('div', { class: 'shop-v2-empty-actions' },
+        el('button', { type: 'button', class: 'btn', onclick: clearFilters }, '看全部商品'),
+      ));
+    }
+    if (sparse) {
+      nodes.push(el('button', { type: 'button', class: 'btn shop-v2-restock-open', onclick: openRestockDialog }, '找不到想要的？登記補款需求'));
+    }
+    extras.hidden = nodes.length === 0;
+    extras.replaceChildren(...nodes);
+  }
+
+  function render() {
+    const strict = engine.searchV2(entries, state.query);
+    lastResultCount = strict.length;
+    const totalPages = Math.max(1, Math.ceil(strict.length / PAGE_SIZE));
+    state.page = Math.min(Math.max(1, state.page), totalPages);
+    items.forEach((item) => {
+      item.hidden = true;
+    });
+    strict.forEach((entry) => {
+      const item = itemBySku.get(entry.sku);
+      if (item) grid.append(item);
+    });
+    const start = (state.page - 1) * PAGE_SIZE;
+    strict.slice(start, start + PAGE_SIZE).forEach((entry) => {
+      const item = itemBySku.get(entry.sku);
+      if (item) item.hidden = false;
+    });
+    if (shopEmpty) shopEmpty.hidden = strict.length > 0;
+    grid.hidden = strict.length === 0;
+    const count = document.getElementById('shopCount');
+    if (count) {
+      count.textContent = hasActiveState()
+        ? `找到 ${strict.length} 款完全符合（共 ${entries.length} 款）`
+        : `共 ${entries.length} 款`;
+    }
+    const clearTop = document.getElementById('shopClear');
+    if (clearTop) clearTop.hidden = !hasActiveState();
+    const saveSearch = document.getElementById('shopSaveSearch');
+    if (saveSearch) saveSearch.hidden = !hasActiveState();
+    paintFacets(strict.length);
+    renderSelectedChips();
+    renderAiResult();
+    renderPager(strict.length, totalPages);
+    renderExtras(strict);
+    syncUrl();
+  }
+
+  function clearFilters() {
+    state.query = emptyQuery();
+    state.q = '';
+    state.aiInfo = null;
+    state.page = 1;
+    state.showSimilar = false;
+    aiNotice = '';
+    if (input.search) input.search.value = '';
+    syncInputs();
+    render();
+    paintAiButton();
+    track('filter_clear', {});
+  }
+
+  function bindEvents() {
+    for (const panel of panels) panel.addEventListener('click', onFacetClick);
+    extras?.addEventListener('click', (event) => {
+      const card = event.target.closest('[data-similar-sku]');
+      if (card) track('similar_click', { sku: card.dataset.similarSku, contractVersion: 2 });
+    });
+    input.search?.addEventListener('input', () => {
+      state.q = input.search.value;
+      state.query.text = state.q.trim().slice(0, 80);
+      markManual();
+      state.page = 1;
+      render();
+      window.clearTimeout(searchTimer);
+      const q = state.q.trim();
+      if (q) {
+        searchTimer = window.setTimeout(() => {
+          track('search_submit', { query: q });
+          track('search', { query: q, results: lastResultCount });
+        }, 700);
+      }
+    });
+    input.shape?.addEventListener('change', () => {
+      state.query.hard.shapeIds = input.shape.value ? [input.shape.value] : [];
+      markManual();
+      state.page = 1;
+      render();
+      track('filter', { dimension: 'shape', value: input.shape.value, contractVersion: 2 });
+    });
+    input.price?.addEventListener('change', () => {
+      const value = input.price.value;
+      const [min, max] = value ? value.split('-').map(Number) : [null, null];
+      state.query.hard.priceMin = Number.isFinite(min) ? min : null;
+      state.query.hard.priceMax = Number.isFinite(max) ? max : null;
+      markManual();
+      state.page = 1;
+      render();
+      track('filter', { dimension: 'price', value, contractVersion: 2 });
+    });
+    input.sort?.addEventListener('change', () => {
+      state.query.sort = input.sort.value;
+      markManual();
+      state.page = 1;
+      render();
+      track('sort', { value: state.query.sort, contractVersion: 2 });
+    });
+    document.getElementById('shopClear')?.addEventListener('click', clearFilters);
+    document.getElementById('shopEmptyClear')?.addEventListener('click', clearFilters);
+  }
+
+  function syncDraftInputs() {
+    syncInputs();
+  }
+
+  function defaultSearchName() {
+    const q = String(state.q || '').trim();
+    if (q && !looksLikePii(q)) return q.slice(0, 18);
+    const labels = [];
+    for (const facet of facets) {
+      for (const id of state.query.facets[facet.id].tags) labels.push(tagLabel(id));
+    }
+    if (state.query.hard.shapeIds.length) labels.push(shapeLabel(state.query.hard.shapeIds[0]));
+    if (state.query.hard.priceMin != null || state.query.hard.priceMax != null) labels.push(priceRange(state.query));
+    if (labels.length) return [...new Set(labels)].slice(0, 2).join('・').slice(0, 40);
+    if (state.aiInfo) return 'AI 搜尋';
+    if (state.query.sort !== 'featured') return '排序篩選';
+    return '我的搜尋';
+  }
+
+  function setupSaveSearch() {
+    const btn = document.getElementById('shopSaveSearch');
+    const dialog = document.getElementById('shopSaveDialog');
+    const form = document.getElementById('shopSaveForm');
+    const nameInput = document.getElementById('shopSaveName');
+    const error = document.getElementById('shopSaveError');
+    const submit = document.getElementById('shopSaveSubmit');
+    if (!btn || !dialog || !form) return;
+    const close = () => {
+      if (typeof dialog.close === 'function') dialog.close();
+      else dialog.removeAttribute('open');
+    };
+    const open = () => {
+      syncUrl();
+      if (nameInput) nameInput.value = defaultSearchName();
+      if (error) error.hidden = true;
+      if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
+      window.setTimeout(() => nameInput?.focus(), 0);
+    };
+    btn.addEventListener('click', open);
+    document.querySelectorAll('[data-shop-save-close]').forEach((button) => button.addEventListener('click', close));
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) close();
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const lib = window.MellowLibrary;
+      if (!lib) {
+        if (error) {
+          error.textContent = '甲片櫃尚未載入，請稍後再試或重新整理頁面';
+          error.hidden = false;
+        }
+        return;
+      }
+      if (submit) submit.disabled = true;
+      if (error) error.hidden = true;
+      try {
+        const search = location.search.replace(/^\?/, '');
+        await lib.saveSearch({ name: nameInput?.value || '', params: search });
+        close();
+        lib.showToast('已保存搜尋，可在「甲片櫃」查看');
+      } catch (err) {
+        if (error) {
+          error.textContent = err?.message || '保存失敗，請稍後再試';
+          error.hidden = false;
+        }
+      } finally {
+        if (submit) submit.disabled = false;
+      }
+    });
+  }
+
+  function setupMobileDialog() {
+    const anchor = document.getElementById('shopSelected');
+    if (!anchor) return;
+    const mobile = el(
+      'div',
+      { class: 'shop-v2-mobile' },
+      el('button', { type: 'button', class: 'shop-tag-open', 'aria-haspopup': 'dialog' },
+        el('span', {}, '篩選條件'),
+        el('span', { class: 'shop-tag-open__count', hidden: true }, '0'),
+      ),
+    );
+    anchor.after(mobile);
+    mobileCount = mobile.querySelector('.shop-tag-open__count');
+    mobile.querySelector('button').addEventListener('click', () => {
+      if (!facetDialog) return;
+      if (typeof facetDialog.showModal === 'function') {
+        if (!facetDialog.open) facetDialog.showModal();
+      } else {
+        facetDialog.setAttribute('open', '');
+      }
+      document.documentElement.classList.add('is-tag-dialog-open');
+    });
+    facetDialog = el(
+      'dialog',
+      { class: 'shop-tag-dialog shop-v2-dialog', 'aria-label': '篩選條件' },
+      el(
+        'div',
+        { class: 'shop-tag-dialog__bar' },
+        el('span', { class: 'small muted' }, '選擇顏色、風格、圖案、工藝、質感與場合'),
+        el('button', { type: 'button', class: 'btn btn--sm', 'data-v2-dialog-close': '1' }, '完成'),
+      ),
+    );
+    facetDialogPanel = buildFacetPanel({ dialog: true });
+    facetDialog.append(el('div', { class: 'shop-v2-dialog__body' }, facetDialogPanel));
+    facetDialog.addEventListener('click', (event) => {
+      if (event.target === facetDialog || event.target.closest('[data-v2-dialog-close]')) {
+        facetDialog.close?.();
+      }
+    });
+    facetDialog.addEventListener('close', () => {
+      document.documentElement.classList.remove('is-tag-dialog-open');
+    });
+    document.body.append(facetDialog);
+  }
+
+  function setupDesktopPanel() {
+    const anchor = document.getElementById('shopSelected');
+    if (!anchor) return;
+    const panel = buildFacetPanel();
+    panel.id = 'shopV2Panel';
+    panel.classList.add('shop-v2-panel');
+    anchor.after(panel);
+  }
+
+  function setupExtras() {
+    if (extras) return;
+    extras = el('div', { id: 'shopV2Extras', class: 'shop-v2-extras', hidden: true });
+    const pager = document.getElementById('shopPager');
+    if (pager?.parentNode) pager.parentNode.insertBefore(extras, pager);
+    else shopEmpty?.after(extras);
+    buildRestockDialog();
+  }
+
+  function setupReturnMemory() {
+    const RETURN_KEY = 'mellow_shop_return_v1';
+    let saveTimer = 0;
+    const save = () => {
+      try {
+        sessionStorage.setItem(RETURN_KEY, JSON.stringify({
+          url: `${location.pathname}${location.search}`,
+          scrollY: Math.round(window.scrollY || 0),
+          savedAt: Date.now(),
+        }));
+      } catch {
+        /* ignore storage errors */
+      }
+    };
+    const schedule = () => {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(save, 180);
+    };
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null');
+      if (saved && saved.url === `${location.pathname}${location.search}` && Number(saved.scrollY) > 0 && Date.now() - Number(saved.savedAt || 0) < 12 * 60 * 60 * 1000) {
+        window.requestAnimationFrame(() => window.scrollTo(0, Number(saved.scrollY) || 0));
+      }
+    } catch {
+      /* ignore */
+    }
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('pagehide', save);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) save();
+    });
+  }
+
+  setupLegacyUiHidden();
+  setupShapeOptions();
+  setupExtras();
+  setupDesktopPanel();
+  setupMobileDialog();
+  bindEvents();
+  readUrl();
+  syncInputs();
+  render();
+  setupSaveSearch();
+  setupReturnMemory();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupAiSearch, { once: true });
+  } else {
+    setupAiSearch();
+  }
+})();

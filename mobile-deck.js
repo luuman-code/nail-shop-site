@@ -51,6 +51,69 @@
   };
 
   let catalog = JSON.parse(catalogEl.textContent || '{}');
+  const searchDataEl = document.getElementById('shopSearchCatalog');
+  let searchData = null;
+  try {
+    searchData = searchDataEl ? JSON.parse(searchDataEl.textContent || '') : null;
+  } catch {
+    searchData = null;
+  }
+  const bootParams = new URLSearchParams(location.search);
+  const bootLegacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
+  const isV2 =
+    bootParams.get('qv') === '2' ||
+    (bootParams.get('qv') !== '1' && !bootLegacyKeys.some((key) => bootParams.has(key)));
+  const V2_FACETS = ['color', 'style', 'motif', 'technique', 'finish', 'occasion'];
+  const V2_SIMILAR_LIMIT = Math.max(1, Number(searchData?.config?.similarLimit) || 6);
+  const V2_SPARSE_LIMIT = Math.max(0, Number(searchData?.config?.sparseLimit) || 3);
+  const v2EmptyFacets = () =>
+    Object.fromEntries(V2_FACETS.map((facet) => [
+      facet,
+      { tags: [], match: 'any', mode: facet === 'color' ? 'dominant' : 'any' },
+    ]));
+  const emptyQueryV2 = () => ({
+    version: 2,
+    hard: { categoryIds: [], shapeIds: [], priceMin: null, priceMax: null },
+    facets: v2EmptyFacets(),
+    exclude: {},
+    text: '',
+    sort: 'featured',
+  });
+  const v2Taxonomy = searchData?.taxonomy || {};
+  const v2FacetList = searchData?.facets || [];
+  const v2TagById = new Map();
+  for (const tag of v2Taxonomy.tags || []) v2TagById.set(tag.id, tag);
+  for (const family of v2Taxonomy.colorFamilies || []) {
+    if (!v2TagById.has(family.id)) v2TagById.set(family.id, { id: family.id, label: family.label, facet: 'color' });
+  }
+  const v2ShapeById = new Map((v2Taxonomy.shapes || []).map((shape) => [shape.id, shape]));
+  const v2CategoryById = new Map((v2Taxonomy.categories || []).map((category) => [category.id, category]));
+  const v2FacetLabel = (id) => v2FacetList.find((facet) => facet.id === id)?.label || id;
+  const v2TagLabel = (id) => v2TagById.get(id)?.label || id;
+  const v2ShapeLabel = (id) => v2ShapeById.get(id)?.label || id;
+  const v2CategoryLabel = (id) => v2CategoryById.get(id)?.label || id;
+  const v2PriceRange = (query) => {
+    const min = query.hard?.priceMin;
+    const max = query.hard?.priceMax;
+    if (min == null && max == null) return '';
+    return `${min ?? 0}-${max ?? 999999}`;
+  };
+  const looksLikePii = (value) => {
+    const text = String(value || '');
+    return (
+      /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(text) ||
+      /(?<!\d)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
+      /(?<!\d)\d{9,}(?!\d)/.test(text)
+    );
+  };
+  const hasV2Conditions = (query) => {
+    if (!query) return false;
+    if (query.text) return true;
+    if (query.hard.categoryIds.length || query.hard.shapeIds.length) return true;
+    if (query.hard.priceMin != null || query.hard.priceMax != null) return true;
+    if (Object.keys(query.exclude || {}).length) return true;
+    return Object.values(query.facets || {}).some((facet) => facet.tags.length);
+  };
   let engine = null;
   let entries = [];
   let bySku = new Map();
@@ -97,6 +160,7 @@
   let suppressClickUntil = 0;
   let lastSearchQuery = '';
   let catalogRevalidator = null;
+  let v2SimilarCache = { key: '', rows: [] };
   const THEME_KEY = 'mellow_card_theme';
   let themeMode = 'auto';
   let themeTimer = 0;
@@ -112,6 +176,9 @@
     searchPrimaryTags: new Set(),
     searchSecondaryTags: new Set(),
     ai: null,
+    query: isV2 ? emptyQueryV2() : null,
+    aiInfo: null,
+    showSimilar: false,
     derived: { category: false, shape: false, price: false, sort: false },
   });
   let state = emptyState();
@@ -127,12 +194,26 @@
     searchPrimaryTags: new Set(source.searchPrimaryTags),
     searchSecondaryTags: new Set(source.searchSecondaryTags),
     ai: source.ai ? JSON.parse(JSON.stringify(source.ai)) : null,
+    query: source.query ? JSON.parse(JSON.stringify(source.query)) : null,
+    aiInfo: source.aiInfo ? JSON.parse(JSON.stringify(source.aiInfo)) : null,
+    showSimilar: Boolean(source.showSimilar),
     derived: { ...source.derived },
   });
 
   const effectivePrimaryTags = (source) => new Set([...source.primaryTags, ...source.searchPrimaryTags]);
   const effectiveSecondaryTags = (source) => new Set([...source.secondaryTags, ...source.searchSecondaryTags]);
   const activeFilterCount = (source) => {
+    if (isV2) {
+      let v2 = source.q ? 1 : 0;
+      if (source.aiInfo) v2 += 1;
+      if (source.query.hard.categoryIds.length) v2 += 1;
+      if (source.query.hard.shapeIds.length) v2 += 1;
+      if (source.query.hard.priceMin != null || source.query.hard.priceMax != null) v2 += 1;
+      if (source.query.sort && source.query.sort !== 'featured') v2 += 1;
+      for (const facet of V2_FACETS) v2 += source.query.facets[facet].tags.length;
+      v2 += Object.keys(source.query.exclude || {}).length;
+      return v2;
+    }
     let count = 0;
     if (source.q) count += 1;
     if (source.ai) count += 1;
@@ -202,28 +283,52 @@
   function buildEngine() {
     if (!catalog?.products || !catalog?.filters) return;
     const ready = catalog.products.filter((product) => product.cardReady);
-    engine = window.MellowSearchEngine.createEngine({
-      tagGroups: catalog.filters.tagGroups || [],
-      products: ready.map((product) => ({
-        tags: product.tags,
-        primaryTags: product.primaryTags,
-        secondaryTags: product.secondaryTags,
-        priceTwd: product.priceTwd,
-        category: product.category,
-        nailShape: product.nailShape,
-        name: product.name,
-        sku: product.sku,
-      })),
-      categories: catalog.filters.categories || [],
-      shapes: catalog.filters.shapes || [],
-    });
-    entries = ready.map((product) =>
-      engine.entryFrom({
-        product,
-        searchText: product.searchText,
-        order: product.order,
-      }),
-    );
+    if (isV2 && searchData?.products) {
+      const searchProducts = new Map(
+        searchData.products.map((product) => [cleanSku(product.sku), product]),
+      );
+      engine = window.MellowSearchEngine.createEngine({
+        tagGroups: v2Taxonomy.groups || [],
+        taxonomy: v2Taxonomy,
+        products: ready.map((product) => searchProducts.get(cleanSku(product.sku)) || product),
+        categories: (v2Taxonomy.categories || []).map((category) => category.label),
+        shapes: (v2Taxonomy.shapes || []).map((shape) => shape.label),
+        allowUnapprovedProfiles: false,
+      });
+      entries = ready.map((product) => {
+        const searchProduct = searchProducts.get(cleanSku(product.sku)) || product;
+        return engine.entryFrom({
+          product: searchProduct,
+          item: product,
+          searchText: searchProduct.searchText || product.searchText,
+          order: product.order,
+          shapes: searchProduct.shapes || product.shapes || [],
+        });
+      });
+    } else {
+      engine = window.MellowSearchEngine.createEngine({
+        tagGroups: catalog.filters.tagGroups || [],
+        products: ready.map((product) => ({
+          tags: product.tags,
+          primaryTags: product.primaryTags,
+          secondaryTags: product.secondaryTags,
+          priceTwd: product.priceTwd,
+          category: product.category,
+          nailShape: product.nailShape,
+          name: product.name,
+          sku: product.sku,
+        })),
+        categories: catalog.filters.categories || [],
+        shapes: catalog.filters.shapes || [],
+      });
+      entries = ready.map((product) =>
+        engine.entryFrom({
+          product,
+          searchText: product.searchText,
+          order: product.order,
+        }),
+      );
+    }
     bySku = new Map(entries.map((entry) => [entry.sku, entry]));
   }
 
@@ -266,6 +371,36 @@
   function readStateFromUrl() {
     const params = new URLSearchParams(location.search);
     const next = emptyState();
+    if (isV2) {
+      next.q = params.get('q') || '';
+      const q2 = params.get('q2');
+      const aiRaw = params.get('ai');
+      if (q2) {
+        try {
+          next.query = engine.normalizeQueryV2(JSON.parse(q2)) || emptyQueryV2();
+        } catch {
+          next.query = emptyQueryV2();
+        }
+      } else if (aiRaw) {
+        try {
+          const parsed = JSON.parse(aiRaw);
+          if (parsed?.version === 2) {
+            next.query = engine.normalizeQueryV2(parsed.query) || emptyQueryV2();
+            next.aiInfo = {
+              explanation: String(parsed.explanation || '').slice(0, 400),
+              unresolved: Array.isArray(parsed.unresolved) ? parsed.unresolved.slice(0, 8) : [],
+            };
+          }
+        } catch {
+          next.aiInfo = null;
+        }
+      } else if (next.q) {
+        next.query.text = next.q.trim().slice(0, 80);
+      }
+      if (!next.q && next.query.text) next.q = next.query.text;
+      state = next;
+      return;
+    }
     next.q = params.get('q') || '';
     next.category = params.get('category') || '';
     next.shape = params.get('shape') || '';
@@ -305,6 +440,48 @@
   }
 
   function syncUrl() {
+    if (isV2) {
+      const params = new URLSearchParams();
+      const active =
+        state.q || state.aiInfo || hasV2Conditions(state.query) || state.query.sort !== 'featured';
+      if (active) {
+        params.set('qv', '2');
+        if (state.q && !looksLikePii(state.q)) params.set('q', state.q);
+        if (state.aiInfo) {
+          params.set('ai', JSON.stringify({
+            version: 2,
+            query: state.query,
+            explanation: state.aiInfo.explanation || '',
+            unresolved: state.aiInfo.unresolved || [],
+          }));
+        } else {
+          const query = JSON.parse(JSON.stringify(state.query));
+          if (looksLikePii(query.text)) query.text = '';
+          if (hasV2Conditions(query) || query.sort !== 'featured') params.set('q2', JSON.stringify(query));
+        }
+      }
+      if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
+      const incoming = new URLSearchParams(location.search);
+      if (incoming.get('qv') === '1') params.set('qv', '1');
+      for (const key of [
+        'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+        'fbclid', 'gclid', 'igshid', 'igsh', 'msclkid', 'ttclid',
+      ]) {
+        const value = incoming.get(key);
+        if (value) params.set(key, value);
+      }
+      const query = params.toString();
+      history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
+      const listParams = new URLSearchParams(params);
+      listParams.delete('card');
+      listParams.set('view', 'list');
+      const listHref = `/shop/?${listParams.toString()}`;
+      for (const link of [$('cardListLinkMenu')]) {
+        if (link) link.href = listHref;
+      }
+      syncCardImageSearchLink(state.query.hard);
+      return;
+    }
     const params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.category) params.set('category', state.category);
@@ -327,6 +504,7 @@
     }
     if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
     const incoming = new URLSearchParams(location.search);
+    if (incoming.get('qv') === '1') params.set('qv', '1');
     for (const key of [
       'utm_source',
       'utm_medium',
@@ -352,9 +530,35 @@
     for (const link of [$('cardListLinkMenu')]) {
       if (link) link.href = listHref;
     }
+    const [priceMin, priceMax] = state.price ? String(state.price).split('-').map(Number) : [null, null];
+    syncCardImageSearchLink({
+      categoryIds: state.category ? [state.category] : [],
+      shapeIds: state.shape ? [state.shape] : [],
+      priceMin: Number.isFinite(priceMin) ? priceMin : null,
+      priceMax: Number.isFinite(priceMax) ? priceMax : null,
+    });
+  }
+
+  function syncCardImageSearchLink(hard) {
+    const link = $('cardImageSearchLink');
+    if (!link) return;
+    const params = new URLSearchParams();
+    if (
+      hard?.categoryIds?.length ||
+      hard?.shapeIds?.length ||
+      hard?.priceMin != null ||
+      hard?.priceMax != null
+    ) {
+      params.set('q2', JSON.stringify({ version: 2, hard }));
+    }
+    params.set('from', 'cards');
+    link.href = `/image-search/${params.toString() ? `?${params.toString()}` : ''}`;
   }
 
   function getFiltered() {
+    if (isV2) {
+      return engine.searchV2(entries, state.query);
+    }
     return engine.sortEntries(
       entries.filter((entry) => engine.matchesState(entry, state)),
       state.sort,
@@ -1239,7 +1443,10 @@
         cardMain.hidden = true;
         cardMain.replaceChildren();
       }
-      if (cardEmpty) cardEmpty.hidden = false;
+      if (cardEmpty) {
+        cardEmpty.hidden = false;
+        renderV2EmptyExtras();
+      }
       if (cardSkeleton) cardSkeleton.hidden = true;
       renderChrome();
       announce('目前沒有符合的款式');
@@ -1277,6 +1484,7 @@
     }
     const result = $('cardResultCount');
     if (result) result.textContent = resultCount ? `找到 ${resultCount} 款` : '0 款';
+    updateV2MetaActions();
     const active = $('cardActiveChips');
     if (active) {
       const chips = buildChips(state);
@@ -1323,6 +1531,46 @@
   }
 
   function chipEntries(source) {
+    if (isV2) {
+      const chips = [];
+      for (const id of source.query.hard.categoryIds) {
+        chips.push({ kind: 'v2-category', label: `分類：${v2CategoryLabel(id)}` });
+      }
+      for (const id of source.query.hard.shapeIds) {
+        chips.push({ kind: 'v2-shape', tagId: id, label: `甲型：${v2ShapeLabel(id)}` });
+      }
+      if (source.query.hard.priceMin != null || source.query.hard.priceMax != null) {
+        chips.push({ kind: 'v2-price', label: `價格：${v2PriceRange(source.query)}` });
+      }
+      if (source.query.sort && source.query.sort !== 'featured') {
+        chips.push({ kind: 'v2-sort', label: `排序：${sortLabel(source.query.sort)}` });
+      }
+      for (const facet of V2_FACETS) {
+        const spec = source.query.facets[facet];
+        const suffix = facet === 'color' && spec.mode === 'any' ? '（含搭配色）' : '';
+        for (const tag of spec.tags) {
+          chips.push({
+            kind: 'v2-tag',
+            facet,
+            tagId: tag,
+            label: `${v2FacetLabel(facet)}${suffix}：${v2TagLabel(tag)}`,
+          });
+        }
+      }
+      for (const [facet, spec] of Object.entries(source.query.exclude || {})) {
+        for (const tag of spec.tags) {
+          chips.push({
+            kind: 'v2-exclude',
+            facet,
+            tagId: tag,
+            label: `排除${v2FacetLabel(facet)}：${v2TagLabel(tag)}`,
+          });
+        }
+      }
+      if (source.query.text) chips.push({ kind: 'v2-text', label: `關鍵字：${source.query.text}` });
+      if (source.aiInfo) chips.push({ kind: 'v2-ai', label: 'AI 理解過' });
+      return chips;
+    }
     const chips = [];
     if (source.category) {
       chips.push({ kind: 'category', field: 'category', label: `分類：${source.category}` });
@@ -1354,6 +1602,35 @@
 
   function clearCondition(source, chip) {
     if (!chip) return;
+    if (isV2) {
+      if (chip.kind === 'v2-tag') {
+        source.query.facets[chip.facet].tags = source.query.facets[chip.facet].tags.filter((tag) => tag !== chip.tagId);
+      } else if (chip.kind === 'v2-category') {
+        source.query.hard.categoryIds = [];
+      } else if (chip.kind === 'v2-shape') {
+        source.query.hard.shapeIds = source.query.hard.shapeIds.filter((id) => id !== chip.tagId);
+      } else if (chip.kind === 'v2-price') {
+        source.query.hard.priceMin = null;
+        source.query.hard.priceMax = null;
+      } else if (chip.kind === 'v2-sort') {
+        source.query.sort = 'featured';
+      } else if (chip.kind === 'v2-exclude') {
+        const spec = source.query.exclude[chip.facet];
+        if (spec) {
+          spec.tags = spec.tags.filter((tag) => tag !== chip.tagId);
+          if (!spec.tags.length) delete source.query.exclude[chip.facet];
+        }
+      } else if (chip.kind === 'v2-text') {
+        source.query.text = '';
+        source.q = '';
+        if ($('cardSearchQ')) $('cardSearchQ').value = '';
+      } else if (chip.kind === 'v2-ai') {
+        source.aiInfo = null;
+      }
+      source.aiInfo = null;
+      source.showSimilar = false;
+      return;
+    }
     if (chip.kind === 'tag') {
       const manual = chip.layer === 'primary' ? source.primaryTags : source.secondaryTags;
       const searched = chip.layer === 'primary' ? source.searchPrimaryTags : source.searchSecondaryTags;
@@ -2308,6 +2585,40 @@
 
   function populateSearchOptions() {
     const category = $('cardSearchCategory');
+    if (isV2) {
+      const categoryField = $('cardCategoryField');
+      if (categoryField) categoryField.hidden = true;
+      const primarySection = $('cardPrimarySection');
+      if (primarySection) primarySection.hidden = true;
+      const secondarySection = $('cardSecondarySection');
+      if (secondarySection) secondarySection.hidden = true;
+      const v2Section = $('cardV2FacetsSection');
+      if (v2Section) v2Section.hidden = false;
+      const shape = $('cardSearchShape');
+      if (shape) {
+        shape.replaceChildren(
+          h('option', { value: '' }, '全部甲型'),
+          ...(v2Taxonomy.shapes || [])
+            .filter((row) => row.status !== 'deprecated' && row.id !== 'shape-unknown')
+            .map((row) => h('option', { value: row.id }, row.label)),
+        );
+      }
+      const price = $('cardSearchPrice');
+      if (price) {
+        price.replaceChildren(
+          h('option', { value: '' }, '全部價格'),
+          ...(catalog.filters?.priceRanges || []).map((item) => h('option', { value: item.value }, item.label)),
+        );
+      }
+      const sort = $('cardSearchSort');
+      if (sort) {
+        sort.replaceChildren(
+          ...(catalog.filters?.sortOptions || []).map((item) => h('option', { value: item.value }, item.label)),
+        );
+      }
+      buildV2FacetPanel();
+      return;
+    }
     if (category) {
       category.replaceChildren(
         h('option', { value: '' }, '全部分類'),
@@ -2338,6 +2649,26 @@
 
   function syncSearchControls() {
     if (!searchDraft) return;
+    if (isV2) {
+      if ($('cardSearchQ')) $('cardSearchQ').value = searchDraft.q;
+      if ($('cardSearchShape')) {
+        $('cardSearchShape').value = searchDraft.query.hard.shapeIds.length === 1
+          ? searchDraft.query.hard.shapeIds[0]
+          : '';
+      }
+      if ($('cardSearchPrice')) {
+        const value = v2PriceRange(searchDraft.query);
+        const select = $('cardSearchPrice');
+        select.querySelectorAll('option[data-custom-price]').forEach((option) => option.remove());
+        if (value && ![...select.options].some((option) => option.value === value)) {
+          const option = h('option', { value, 'data-custom-price': '1' }, value);
+          select.append(option);
+        }
+        select.value = value;
+      }
+      if ($('cardSearchSort')) $('cardSearchSort').value = searchDraft.query.sort || 'featured';
+      return;
+    }
     if ($('cardSearchQ')) $('cardSearchQ').value = searchDraft.q;
     if ($('cardSearchCategory')) $('cardSearchCategory').value = searchDraft.category;
     if ($('cardSearchShape')) $('cardSearchShape').value = searchDraft.shape;
@@ -2358,8 +2689,338 @@
     );
   }
 
+  function v2SearchCount(query) {
+    return engine.searchV2(entries, query).length;
+  }
+
+  function v2SimilarForState() {
+    const key = JSON.stringify(state.query);
+    if (v2SimilarCache.key === key) return v2SimilarCache.rows;
+    const rows = isV2 && hasV2Conditions(state.query)
+      ? engine.findSimilarV2(entries, state.query, { limit: V2_SIMILAR_LIMIT })
+      : [];
+    v2SimilarCache = { key, rows };
+    return rows;
+  }
+
+  function v2ConditionLabels(query) {
+    const lines = [];
+    for (const id of query.hard.categoryIds) lines.push(`分類：${v2CategoryLabel(id)}`);
+    for (const id of query.hard.shapeIds) lines.push(`甲型：${v2ShapeLabel(id)}`);
+    if (query.hard.priceMin != null || query.hard.priceMax != null) {
+      lines.push(`價格：NT$${query.hard.priceMin ?? 0}–${query.hard.priceMax ?? '不限'}`);
+    }
+    for (const facet of V2_FACETS) {
+      const spec = query.facets[facet];
+      if (!spec.tags.length) continue;
+      const mode = facet === 'color' && spec.mode === 'any' ? '（含搭配色）' : '';
+      const match = spec.match === 'all' ? '（都要具備）' : '（任選）';
+      lines.push(`${v2FacetLabel(facet)}${mode}${match}：${spec.tags.map(v2TagLabel).join('、')}`);
+    }
+    for (const [facet, spec] of Object.entries(query.exclude || {})) {
+      if (!spec.tags.length) continue;
+      lines.push(`排除${v2FacetLabel(facet)}：${spec.tags.map(v2TagLabel).join('、')}`);
+    }
+    if (query.text) lines.push(`關鍵字：${query.text}`);
+    if (query.sort !== 'featured') lines.push(`排序：${sortLabel(query.sort)}`);
+    return lines;
+  }
+
+  function similarReasonV2(row) {
+    const matched = (row.matched || []).slice(0, 3).map((hit) => `${v2FacetLabel(hit.facet)}：${hit.label}`);
+    const missing = (row.missing || []).slice(0, 2).map((hit) => `${v2FacetLabel(hit.facet)}：${hit.label}`);
+    const a = matched.length ? `符合 ${matched.join('、')}` : '部分條件相近';
+    return missing.length ? `${a}；未符合 ${missing.join('、')}` : a;
+  }
+
+  function updateV2MetaActions() {
+    const similarButton = $('cardSimilarOpen');
+    const restockButton = $('cardRestockOpen');
+    if (!similarButton || !restockButton) return;
+    if (!isV2) {
+      similarButton.hidden = true;
+      restockButton.hidden = true;
+      return;
+    }
+    const sparse = filtered.length <= V2_SPARSE_LIMIT && hasV2Conditions(state.query);
+    const similar = hasV2Conditions(state.query) ? v2SimilarForState() : [];
+    similarButton.hidden = similar.length === 0;
+    similarButton.textContent = similar.length ? `相近款 ${similar.length}` : '相近款';
+    restockButton.hidden = !sparse;
+  }
+
+  function renderV2EmptyExtras() {
+    const box = $('cardEmptyV2Extra');
+    if (!box) return;
+    if (!isV2) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const similar = v2SimilarForState();
+    const buttons = [];
+    if (similar.length) {
+      buttons.push(h('button', {
+        class: 'mcard-control',
+        type: 'button',
+        onclick: openCardSimilar,
+      }, `看相近款（${similar.length}）`));
+    }
+    if (hasV2Conditions(state.query)) {
+      buttons.push(h('button', {
+        class: 'mcard-control',
+        type: 'button',
+        onclick: openCardRestock,
+      }, '登記補款需求'));
+    }
+    box.replaceChildren(...buttons);
+    box.hidden = buttons.length === 0;
+  }
+
+  function openCardSimilar() {
+    const list = $('cardSimilarList');
+    if (!list) return;
+    const rows = v2SimilarForState();
+    if (!rows.length) {
+      list.replaceChildren(h('p', { class: 'mcard-muted' }, '目前沒有達到相近度門檻的款式。'));
+    } else {
+      list.replaceChildren(...rows.map((row) => {
+        const item = row.entry.item;
+        const product = byKeyProduct(item.sku) || item;
+        const href = product.slug ? `/products/${product.slug}/` : '/shop/';
+        return h('a', {
+          class: 'mcard-similar-row',
+          href,
+          onclick: () => track('similar_click', { sku: item.sku, source: 'shop_cards', contractVersion: 2 }),
+        },
+          h('img', {
+            src: product.image || '',
+            alt: product.imageAlt || product.name || '',
+            loading: 'lazy',
+          }),
+          h('div', { class: 'mcard-similar-row__body' },
+            h('strong', {}, product.name || item.sku),
+            h('span', { class: 'mcard-similar-row__price' }, formatPrice(product.priceTwd)),
+            h('p', {}, similarReasonV2(row)),
+          ),
+        );
+      }));
+    }
+    openDialog($('cardSimilar'));
+    track('similar_view', { results: rows.length, source: 'shop_cards', contractVersion: 2 });
+  }
+
+  function openCardRestock() {
+    const box = $('cardRestockConditions');
+    const message = $('cardRestockMessage');
+    if (box) {
+      const lines = v2ConditionLabels(state.query);
+      box.replaceChildren(
+        ...(lines.length
+          ? lines.map((line) => h('div', { class: 'mcard-restock-condition' }, line))
+          : [h('div', { class: 'mcard-restock-condition' }, '目前沒有指定條件')]),
+      );
+    }
+    if (message) message.textContent = '';
+    openDialog($('cardRestock'));
+  }
+
+  async function submitCardRestock() {
+    const eng = window.MellowEngagement;
+    const button = $('cardRestockSubmit');
+    const message = $('cardRestockMessage');
+    if (!eng?.enabled || !eng?.visitorId) {
+      if (message) message.textContent = '目前無法取得訪客識別，請重新整理頁面後再試。';
+      return;
+    }
+    if (button) button.disabled = true;
+    if (message) message.textContent = '';
+    try {
+      const res = await fetch(`${apiBase()}/api/public/restock-requests`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
+        body: JSON.stringify({ visitorId: eng.visitorId, query: state.query, source: 'shop_cards' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '補款需求無法送出');
+      if (message) message.textContent = data.merged
+        ? '已合併到相同條件的補款需求。'
+        : '已記錄你的補款需求，倉庫會把相同條件合併統計。';
+      track('restock_submit', { source: 'shop_cards', strictCount: filtered.length });
+    } catch (error) {
+      if (message) message.textContent = error?.message || '補款需求無法送出';
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function v2FacetSummaryText(facet) {
+    const spec = searchDraft.query.facets[facet];
+    const labels = spec.tags.map(v2TagLabel);
+    const suffix = facet === 'color' && spec.mode === 'any' ? '（含搭配色）' : '';
+    return labels.length ? `已選${suffix}：${labels.join('、')}` : '尚未選擇';
+  }
+
+  function v2PaintFacetSummary(card, facet) {
+    const summary = card.querySelector('[data-v2-summary]');
+    if (summary) summary.textContent = v2FacetSummaryText(facet);
+  }
+
+  function v2AfterFacetChange() {
+    if (!searchDraft) return;
+    searchDraft.aiInfo = null;
+    searchDraft.showSimilar = false;
+    searchDraft.query = engine.normalizeQueryV2(searchDraft.query) || emptyQueryV2();
+    renderSearchTags();
+    renderSearchPreview();
+  }
+
+  function buildV2FacetPanel() {
+    const container = $('cardSearchFacetsV2');
+    if (!container) return;
+    const cards = [];
+    for (const facet of v2FacetList) {
+      const card = h('section', { class: 'mcard-v2-facet', 'data-v2-facet': facet.id });
+      card.append(
+        h(
+          'div',
+          { class: 'mcard-v2-facet__head' },
+          h('h4', {}, facet.label),
+          h('button', {
+            class: 'mcard-v2-link',
+            type: 'button',
+            onclick: () => {
+              if (!searchDraft) return;
+              searchDraft.query.facets[facet.id].tags = [];
+              v2AfterFacetChange();
+            },
+          }, '清除'),
+        ),
+        h('p', { class: 'mcard-v2-summary', 'data-v2-summary': String(facet.id) }, '尚未選擇'),
+      );
+      const controls = h('div', { class: 'mcard-v2-controls' });
+      if (facet.id === 'color') {
+        controls.append(
+          h('div', { class: 'mcard-v2-toggle-row' },
+            h('span', { class: 'mcard-muted' }, '顏色比對'),
+            ...['dominant', 'any'].map((mode) =>
+              h('button', {
+                type: 'button',
+                class: 'mcard-v2-toggle',
+                'data-v2-color-mode': mode,
+                'aria-pressed': 'false',
+                onclick: () => {
+                  if (!searchDraft) return;
+                  searchDraft.query.facets.color.mode = mode;
+                  v2AfterFacetChange();
+                },
+              }, mode === 'dominant' ? '只看主色' : '含搭配色'),
+            ),
+          ),
+        );
+      }
+      controls.append(
+        h('div', { class: 'mcard-v2-toggle-row', 'data-v2-match-row': facet.id, hidden: true },
+          h('span', { class: 'mcard-muted' }, '同分面多選'),
+          ...['any', 'all'].map((match) =>
+            h('button', {
+              type: 'button',
+              class: 'mcard-v2-toggle',
+              'data-v2-match': match,
+              'aria-pressed': 'false',
+              onclick: () => {
+                if (!searchDraft) return;
+                searchDraft.query.facets[facet.id].match = match;
+                v2AfterFacetChange();
+              },
+            }, match === 'any' ? '任選其一' : '都要具備'),
+          ),
+        ),
+      );
+      card.append(controls);
+      const tags = h('div', { class: 'mcard-v2-tags' });
+      const ids = [];
+      if (facet.id === 'color') {
+        ids.push(...(v2Taxonomy.colorFamilies || []).map((family) => family.id));
+      }
+      ids.push(...facet.tags.map((tag) => tag.id));
+      for (const tagId of ids) {
+        tags.append(
+          h(
+            'button',
+            {
+              class: 'mcard-tagbtn mcard-v2-tag',
+              type: 'button',
+              'data-v2-tag': tagId,
+              'data-v2-facet': facet.id,
+              'aria-pressed': 'false',
+              onclick: () => {
+                if (!searchDraft) return;
+                const list = searchDraft.query.facets[facet.id].tags;
+                const index = list.indexOf(tagId);
+                if (index >= 0) list.splice(index, 1);
+                else list.push(tagId);
+                v2AfterFacetChange();
+              },
+            },
+            v2TagLabel(tagId),
+            h('span', { class: 'mcard-v2-count', 'data-v2-count': '1' }, ''),
+          ),
+        );
+      }
+      card.append(tags);
+      cards.push(card);
+    }
+    container.replaceChildren(...cards);
+  }
+
+  function renderV2SearchFacets() {
+    if (!searchDraft) return;
+    const container = $('cardSearchFacetsV2');
+    if (!container) return;
+    if (!container.childElementCount) buildV2FacetPanel();
+    const countCache = new Map();
+    const countFor = (facetId, tagId) => {
+      const key = `${facetId}:${tagId}`;
+      if (countCache.has(key)) return countCache.get(key);
+      const query = JSON.parse(JSON.stringify(searchDraft.query));
+      const tags = query.facets[facetId].tags;
+      if (!tags.includes(tagId)) tags.push(tagId);
+      const count = v2SearchCount(query);
+      countCache.set(key, count);
+      return count;
+    };
+    container.querySelectorAll('[data-v2-facet]').forEach((card) => {
+      const facetId = card.dataset.v2Facet;
+      const spec = searchDraft.query.facets[facetId];
+      card.querySelectorAll('[data-v2-tag]').forEach((button) => {
+        const tagId = button.dataset.v2Tag;
+        const selected = spec.tags.includes(tagId);
+        button.classList.toggle('is-selected', selected);
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        const count = button.querySelector('[data-v2-count]');
+        if (count) count.textContent = String(countFor(facetId, tagId));
+      });
+      v2PaintFacetSummary(card, facetId);
+      const matchRow = card.querySelector('[data-v2-match-row]');
+      if (matchRow) matchRow.hidden = spec.tags.length < 2;
+      card.querySelectorAll('[data-v2-match]').forEach((button) => {
+        button.setAttribute('aria-pressed', String((spec.match || 'any') === button.dataset.v2Match));
+      });
+      card.querySelectorAll('[data-v2-color-mode]').forEach((button) => {
+        button.setAttribute('aria-pressed', String((spec.mode || 'dominant') === button.dataset.v2ColorMode));
+      });
+    });
+  }
+
   function renderSearchTags() {
     if (!searchDraft) return;
+    if (isV2) {
+      renderV2SearchFacets();
+      renderSearchSelected();
+      return;
+    }
     const renderGroups = (container, groups, layer) => {
       if (!container) return;
       const selectedSet =
@@ -2434,7 +3095,9 @@
 
   function renderSearchPreview() {
     if (!searchDraft || !engine) return;
-    const count = entries.filter((entry) => engine.matchesState(entry, searchDraft)).length;
+    const count = isV2
+      ? engine.searchV2(entries, searchDraft.query).length
+      : entries.filter((entry) => engine.matchesState(entry, searchDraft)).length;
     const apply = $('cardSearchApply');
     if (apply) apply.textContent = count ? `套用條件（${count} 款）` : '套用條件';
     const result = $('cardSearchResult');
@@ -2450,6 +3113,10 @@
 
   function parseDraftInput() {
     if (!searchDraft) return;
+    if (isV2) {
+      searchDraft.query.text = String(searchDraft.q || '').trim().slice(0, 80);
+      return;
+    }
     if (!searchDraft.ai) {
       applyParsedConditions(searchDraft, searchDraft.q);
       applyParsedTags(searchDraft, searchDraft.q);
@@ -2460,6 +3127,15 @@
   function onSearchInput() {
     if (!searchDraft) return;
     searchDraft.q = $('cardSearchQ')?.value || '';
+    if (isV2) {
+      searchDraft.query.text = searchDraft.q.trim().slice(0, 80);
+      searchDraft.aiInfo = null;
+      searchDraft.showSimilar = false;
+      $('cardAiResult').hidden = true;
+      renderSearchTags();
+      renderSearchPreview();
+      return;
+    }
     if (searchDraft.ai) {
       searchDraft.ai = null;
       $('cardAiResult').hidden = true;
@@ -2473,6 +3149,47 @@
   function bindSearch() {
     const q = $('cardSearchQ');
     q?.addEventListener('input', onSearchInput);
+    if (isV2) {
+      $('cardSearchShape')?.addEventListener('change', (event) => {
+        if (!searchDraft) return;
+        searchDraft.query.hard.shapeIds = event.currentTarget.value ? [event.currentTarget.value] : [];
+        searchDraft.aiInfo = null;
+        searchDraft.showSimilar = false;
+        renderSearchPreview();
+      });
+      $('cardSearchPrice')?.addEventListener('change', (event) => {
+        if (!searchDraft) return;
+        const [min, max] = event.currentTarget.value
+          ? event.currentTarget.value.split('-').map(Number)
+          : [null, null];
+        searchDraft.query.hard.priceMin = Number.isFinite(min) ? min : null;
+        searchDraft.query.hard.priceMax = Number.isFinite(max) ? max : null;
+        searchDraft.aiInfo = null;
+        searchDraft.showSimilar = false;
+        renderSearchPreview();
+      });
+      $('cardSearchSort')?.addEventListener('change', (event) => {
+        if (!searchDraft) return;
+        searchDraft.query.sort = event.currentTarget.value;
+        searchDraft.aiInfo = null;
+        searchDraft.showSimilar = false;
+        renderSearchPreview();
+      });
+      $('cardSearchClear')?.addEventListener('click', () => {
+        searchDraft = emptyState();
+        syncSearchControls();
+        renderSearchTags();
+        renderSearchPreview();
+        $('cardAiResult').hidden = true;
+        $('cardAiHint').textContent = '用自然語言描述，AI 會轉成顏色、風格、圖案、工藝、質感與場合等搜尋條件。';
+      });
+      $('cardSearchForm')?.addEventListener('submit', (event) => {
+        event.preventDefault();
+        applySearchDraft();
+      });
+      $('cardSearch')?.addEventListener('close', () => syncImpressionTimer());
+      return;
+    }
     $('cardSearchCategory')?.addEventListener('change', (event) => {
       if (!searchDraft) return;
       searchDraft.category = event.currentTarget.value;
@@ -2546,7 +3263,7 @@
 
   function applySearchDraft() {
     if (!searchDraft) return;
-    if (!searchDraft.ai) parseDraftInput();
+    if (!isV2 && !searchDraft.ai) parseDraftInput();
     const previous = cloneState(state);
     state = cloneState(searchDraft);
     resetTimeline();
@@ -2564,7 +3281,9 @@
     searchDraft = cloneState(state);
     syncDraftControlsFromState();
     $('cardAiResult').hidden = true;
-    $('cardAiHint').textContent = '用自然語言描述，AI 會轉成既有的篩選條件。';
+    $('cardAiHint').textContent = isV2
+      ? '用自然語言描述，AI 會轉成顏色、風格、圖案、工藝、質感與場合等搜尋條件。'
+      : '用自然語言描述，AI 會轉成既有的篩選條件。';
     openDialog($('cardSearch'));
     track('mobile_search_open', { entryPoint });
     if (aiQuota?.resetAt && Date.now() >= Number(aiQuota.resetAt)) {
@@ -2717,6 +3436,26 @@
     return true;
   }
 
+  function applyAiToDraftV2(result, usage, query) {
+    if (!result?.query) return false;
+    const queryV2 = engine.normalizeQueryV2(result.query);
+    if (result.applied === false || !queryV2 || !hasV2Conditions(queryV2)) return false;
+    searchDraft.q = query;
+    searchDraft.query = queryV2;
+    searchDraft.aiInfo = {
+      explanation: String(result.explanation || '').slice(0, 400),
+      unresolved: Array.isArray(result.unresolved) ? result.unresolved.slice(0, 8) : [],
+    };
+    searchDraft.showSimilar = false;
+    syncDraftControlsFromState();
+    if (usage) {
+      aiQuota = { ...usage, available: true };
+      scheduleAiReset(usage.resetAt);
+    }
+    track('ai_search', { query, contractVersion: 2, results: v2SearchCount(queryV2) });
+    return true;
+  }
+
   async function runAiSearch() {
     if (aiLoading) return;
     const eng = window.MellowEngagement;
@@ -2759,7 +3498,7 @@
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
-        body: JSON.stringify({ visitorId: eng.visitorId, query }),
+        body: JSON.stringify({ visitorId: eng.visitorId, query, ...(isV2 ? { contractVersion: 2 } : {}) }),
       });
       raw = await res.text();
     } catch {
@@ -2799,7 +3538,7 @@
         resultEl.hidden = false;
         resultEl.textContent = 'AI 沒有回傳可用的搜尋條件，請換個說法試試。';
       }
-    } else if (!applyAiToDraft(data.result, data.usage, query)) {
+    } else if (!(isV2 ? applyAiToDraftV2(data.result, data.usage, query) : applyAiToDraft(data.result, data.usage, query))) {
       track('ai_search_failure', { query, errorType: 'no_filter', quotaRefunded: false });
       if (resultEl) {
         resultEl.hidden = false;
@@ -2997,6 +3736,9 @@
     $('cardNew')?.addEventListener('click', goNew);
     $('cardEmptySearch')?.addEventListener('click', () => openSearch('empty'));
     $('cardEmptyClear')?.addEventListener('click', clearAllFilters);
+    $('cardSimilarOpen')?.addEventListener('click', openCardSimilar);
+    $('cardRestockOpen')?.addEventListener('click', openCardRestock);
+    $('cardRestockSubmit')?.addEventListener('click', submitCardRestock);
   }
 
   function updateFavoriteCount() {
