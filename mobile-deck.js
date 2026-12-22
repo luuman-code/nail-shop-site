@@ -2326,8 +2326,12 @@
   function fillSelect(select, values) {
     if (!select) return;
     const field = select.closest('[data-card-quick-field]');
-    select.replaceChildren(...values.map((value) => h('option', { value }, value)));
-    if (values.length) select.value = values[0];
+    const options = values.length > 1
+      ? [h('option', { value: '' }, '請選擇'), ...values.map((value) => h('option', { value }, value))]
+      : values.map((value) => h('option', { value }, value));
+    select.replaceChildren(...options);
+    if (values.length === 1) select.value = values[0];
+    else select.value = '';
     if (field) field.hidden = values.length === 0;
   }
 
@@ -2359,6 +2363,17 @@
       event.preventDefault();
       if (!quickProduct) return;
       const error = $('cardQuickError');
+      const sizes = Array.isArray(quickProduct.sizeOptions) ? quickProduct.sizeOptions : [];
+      const shapes = Array.isArray(quickProduct.nailShapeOptions) ? quickProduct.nailShapeOptions : [];
+      const sizeValue = $('cardQuickSize')?.value || '';
+      const shapeValue = $('cardQuickShape')?.value || '';
+      if ((sizes.length > 1 && !sizeValue) || (shapes.length > 1 && !shapeValue)) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = !sizeValue ? '請先選擇尺寸' : '請先選擇甲型';
+        }
+        return;
+      }
       if (quickMode === 'checkout') {
         const bits = [quickProduct.sku, $('cardQuickSize')?.value || '', '1'];
         const shape = $('cardQuickShape')?.value || '';
@@ -2375,10 +2390,25 @@
         }
         return;
       }
-      const size = $('cardQuickSize')?.value || '';
-      const shape = $('cardQuickShape')?.value || '';
-      window.NailCart.add(quickProduct.sku, 1, size, shape);
-      track('add_to_cart', { sku: quickProduct.sku, qty: 1, size, shape, source: 'mobile_card' });
+      const size = sizeValue;
+      const shape = shapeValue;
+      if (window.NailCart.add(quickProduct.sku, 1, size, shape) === false) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = '購物車寫入失敗，請重新整理後再試';
+        }
+        return;
+      }
+      track('add_to_cart', {
+        sku: quickProduct.sku,
+        qty: 1,
+        size,
+        shape,
+        source: 'mobile_card',
+        variantId: [quickProduct.sku, size, shape].filter(Boolean).join('|'),
+        unitPrice: Number(quickProduct.priceTwd) || undefined,
+        currency: 'TWD',
+      });
       showToast('已加入購物車');
       closeDialog($('cardQuickAdd'));
     });

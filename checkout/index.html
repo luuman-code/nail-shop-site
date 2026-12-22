@@ -275,7 +275,10 @@
             visitorId: window.MellowEngagement?.visitorId || '',
             sessionId: window.MellowEngagement?.sessionId || '',
             environment: window.MellowEngagement?.environment || '',
+            path: location.pathname,
             attribution: attribution.utm || {},
+            landingPath: attribution.landingPath || '',
+            landingReferrer: attribution.landingReferrer || '',
             buyerName: $('buyerName').value.trim(),
             buyerPhone: $('buyerPhone').value.replace(/\D/g, ''),
             buyerEmail: $('buyerEmail').value.trim(),
@@ -336,12 +339,6 @@
           sessionStorage.setItem('buyerPhone', $('buyerPhone').value.replace(/\D/g, ''));
         } catch {}
         clearCartIfNeeded();
-        track('order_success', {
-          orderId: data.intakeNo || '',
-          total: data.totalTwdCents,
-          paymentMethod: 'cod',
-          source: source || 'product',
-        });
         if (coupon) {
           track('coupon_order_created', {
             sku: coupon.sku,
@@ -361,17 +358,17 @@
         const problem = validate();
         if (problem) return showError(problem);
         const pay = document.querySelector('input[name="pay"]:checked')?.value || 'cod';
+        track('add_shipping_info', {
+          platform: $('platform').value,
+        });
+        track('add_payment_info', {
+          paymentMethod: pay,
+        });
         const button = $('submitOrder');
         submitting = true;
         button.disabled = true;
         button.textContent = pay === 'paypal' ? '正在準備 PayPal…' : '正在送出…';
         const { token, body } = payloadFor(pay);
-        track('order_start', { context: source || 'product', total: String(totalQty), paymentMethod: pay });
-        track('order_submit', {
-          total: totalQty,
-          skus: items.map((item) => item.sku).join(','),
-          paymentMethod: pay,
-        });
         try {
           if (pay === 'paypal') {
             const data = await postJson('/api/public/paypal/create-order', body, token);
@@ -438,6 +435,7 @@
         renderSummary();
         $('checkoutLoading').hidden = true;
         $('checkoutForm').hidden = false;
+        track('begin_checkout', { context: source || 'product', total: String(totalQty) });
         await waitCoupons();
       }
 

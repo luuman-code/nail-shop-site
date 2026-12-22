@@ -441,10 +441,14 @@
   function fillSelect(select, values) {
     if (!select) return;
     const field = select.closest('[data-quick-field]');
+    const options = values.length > 1
+      ? [h('option', { value: '', text: '請選擇' }), ...values.map((value) => h('option', { value, text: value }))]
+      : values.map((value) => h('option', { value, text: value }));
     select.replaceChildren(
-      ...values.map((value) => h('option', { value, text: value })),
+      ...options,
     );
-    if (values.length) select.value = values[0];
+    if (values.length === 1) select.value = values[0];
+    else select.value = '';
     if (field) field.hidden = values.length === 0;
   }
 
@@ -543,13 +547,32 @@
       }
       const size = document.getElementById('libraryQuickSize')?.value || '';
       const shape = document.getElementById('libraryQuickShape')?.value || '';
-      window.NailCart.add(quickProduct.sku, 1, size, shape);
+      const sizes = Array.isArray(quickProduct.sizeOptions) ? quickProduct.sizeOptions : [];
+      const shapes = Array.isArray(quickProduct.nailShapeOptions) ? quickProduct.nailShapeOptions : [];
+      const error = document.getElementById('libraryQuickError');
+      if ((sizes.length > 1 && !size) || (shapes.length > 1 && !shape)) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = !size ? '請先選擇尺寸' : '請先選擇甲型';
+        }
+        return;
+      }
+      if (window.NailCart.add(quickProduct.sku, 1, size, shape) === false) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = '購物車寫入失敗，請重新整理後再試';
+        }
+        return;
+      }
       track('add_to_cart', {
         sku: quickProduct.sku,
         qty: 1,
         size,
         shape,
         source: 'library_favorites',
+        variantId: [quickProduct.sku, size, shape].filter(Boolean).join('|'),
+        unitPrice: Number(quickProduct.priceTwd) || undefined,
+        currency: 'TWD',
       });
       lib.showToast('已加入購物車');
       closeDialog(document.getElementById('libraryQuickAdd'));

@@ -37,23 +37,27 @@
   }
 
   function write(items) {
+    let ok = true;
     try {
       localStorage.setItem(KEY, JSON.stringify(items));
-    } catch {}
+    } catch {
+      ok = false;
+    }
     renderBadge();
     document.dispatchEvent(new CustomEvent('nailcart:change'));
+    return ok;
   }
 
   function add(sku, qty = 1, size = '', shape = '') {
     const key = cleanSku(sku);
-    if (!key) return;
+    if (!key) return false;
     const clean = cleanSize(size);
     const cleanSh = cleanShape(shape);
     const items = read();
     const found = items.find((i) => i.sku === key && i.size === clean && i.shape === cleanSh);
     if (found) found.qty = Math.min(MAX_QTY, found.qty + cleanQty(qty));
     else items.push({ sku: key, size: clean, shape: cleanSh, qty: cleanQty(qty) });
-    write(items);
+    return write(items);
   }
 
   function setQty(sku, qty, size = '', shape = '') {
@@ -135,12 +139,25 @@
       const hint = picker.querySelector('[data-shape-hint]');
       if (hint) hint.classList.remove('size-picker__hint--warn');
     }
-    add(sku, Number(btn.dataset.qty || 1), size, shape);
+    const added = add(sku, Number(btn.dataset.qty || 1), size, shape);
+    if (!added) {
+      const previous = btn.textContent;
+      btn.textContent = '加入失敗，請重新整理';
+      btn.disabled = true;
+      window.setTimeout(() => {
+        btn.textContent = previous;
+        btn.disabled = false;
+      }, 1800);
+      return;
+    }
     window.MellowEngagement?.track?.('add_to_cart', {
       sku,
       size,
       shape,
       qty: Number(btn.dataset.qty || 1),
+      variantId: [sku, size, shape].filter(Boolean).join('|'),
+      unitPrice: Number(btn.dataset.unitPrice) || undefined,
+      currency: 'TWD',
     });
     const oldText = btn.textContent;
     btn.textContent = '已加入購物車 ✓';

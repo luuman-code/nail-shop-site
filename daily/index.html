@@ -459,8 +459,12 @@
         const shapeSelect = $('couponVariantShape');
         sizeField.hidden = !sizes.length;
         shapeField.hidden = !shapes.length;
-        sizeSelect.innerHTML = sizes.map((size) => `<option value="${esc(size)}">${esc(size)}</option>`).join('');
-        shapeSelect.innerHTML = shapes.map((shape) => `<option value="${esc(shape)}">${esc(shape)}</option>`).join('');
+        sizeSelect.innerHTML =
+          (sizes.length > 1 ? '<option value="">請選擇尺寸</option>' : '') +
+          sizes.map((size) => `<option value="${esc(size)}">${esc(size)}</option>`).join('');
+        shapeSelect.innerHTML =
+          (shapes.length > 1 ? '<option value="">請選擇甲型</option>' : '') +
+          shapes.map((shape) => `<option value="${esc(shape)}">${esc(shape)}</option>`).join('');
         if (sizes.length === 1) sizeSelect.value = sizes[0];
         if (shapes.length === 1) shapeSelect.value = shapes[0];
         if (sizes.length > 1) variantTarget.size = sizeSelect.value || '';
@@ -475,8 +479,21 @@
           toast('購物車尚未載入，請重新整理');
           return;
         }
-        window.NailCart.add(coupon.sku, 1, size, shape);
-        track('add_to_cart', { sku: coupon.sku, size, shape, qty: 1, source: 'coupon' });
+        if (window.NailCart.add(coupon.sku, 1, size, shape) === false) {
+          toast('購物車寫入失敗，請重新整理後再試');
+          return;
+        }
+        const product = productFor(coupon.sku);
+        track('add_to_cart', {
+          sku: coupon.sku,
+          size,
+          shape,
+          qty: 1,
+          source: 'coupon',
+          variantId: [coupon.sku, size, shape].filter(Boolean).join('|'),
+          unitPrice: Number(product?.priceTwd) || undefined,
+          currency: 'TWD',
+        });
         toast('已加入購物車，優惠會自動套用');
       }
 

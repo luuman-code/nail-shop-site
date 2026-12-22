@@ -9,12 +9,14 @@
   const COOKIE_MAX_AGE = 60 * 60 * 24 * 400;
   const SESSION_KEY = 'mellow_session_id_v1';
   const QUEUE_KEY = 'mellow_event_queue_v1';
+  const INTERNAL_KEY = 'mellow_internal_v1';
   const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(location.hostname);
   const isPreview = location.pathname.startsWith('/preview');
   const forceTrack =
     Boolean(window.MELLOW_FORCE_TRACK) || new URLSearchParams(location.search).has('mellow-track');
   const enabled = forceTrack || (!isLocal && !isPreview && /^https?:$/.test(location.protocol));
   const pageParams = new URLSearchParams(location.search);
+  const internalRequested = pageParams.get('mellow-internal') === '1';
   const UTM_KEYS = [
     'utm_source',
     'utm_medium',
@@ -92,8 +94,10 @@
   const writeStorage = (storage, key, value) => {
     try {
       storage.setItem(key, value);
+      return true;
     } catch {
       /* 無痕模式或停用 storage：這次仍可用，但重新整理後可能重新產生識別碼 */
+      return false;
     }
   };
 
@@ -117,15 +121,51 @@
   };
 
   const validVisitorId = (value) => /^[a-zA-Z0-9_-]{8,80}$/.test(String(value || ''));
+  const storageAvailable = (() => {
+    try {
+      localStorage.setItem('__mellow_probe__', '1');
+      localStorage.removeItem('__mellow_probe__');
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  const sessionStorageAvailable = (() => {
+    try {
+      sessionStorage.setItem('__mellow_probe__', '1');
+      sessionStorage.removeItem('__mellow_probe__');
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  let visitorIdSource = 'generated';
   let visitorId = readStorage(localStorage, VISITOR_KEY);
-  if (!validVisitorId(visitorId)) visitorId = readCookie(VISITOR_KEY);
+  if (validVisitorId(visitorId)) visitorIdSource = 'localStorage';
+  if (!validVisitorId(visitorId)) {
+    visitorId = readCookie(VISITOR_KEY);
+    if (validVisitorId(visitorId)) visitorIdSource = 'cookie';
+  }
+  if (!validVisitorId(visitorId)) {
+    visitorId = readStorage(sessionStorage, VISITOR_KEY);
+    if (validVisitorId(visitorId)) visitorIdSource = 'sessionStorage';
+  }
   if (!validVisitorId(visitorId)) visitorId = makeId('v');
   writeStorage(localStorage, VISITOR_KEY, visitorId);
   writeCookie(VISITOR_KEY, visitorId);
+  writeStorage(sessionStorage, VISITOR_KEY, visitorId);
   let sessionId = readStorage(sessionStorage, SESSION_KEY);
   if (!/^[a-zA-Z0-9_-]{8,80}$/.test(sessionId)) {
     sessionId = makeId('s');
     writeStorage(sessionStorage, SESSION_KEY, sessionId);
+  }
+  let internal = false;
+  if (internalRequested) {
+    writeStorage(localStorage, INTERNAL_KEY, '1');
+    writeCookie(INTERNAL_KEY, '1');
+    internal = true;
+  } else if (readStorage(localStorage, INTERNAL_KEY) === '1' || readCookie(INTERNAL_KEY) === '1') {
+    internal = true;
   }
 
   // 來源只在 session 的第一個有效 UTM 或新進 URL 更新；站內導覽不會把來源洗掉。
@@ -240,6 +280,10 @@
     attribution,
     enabled,
     isPreview,
+    internal,
+    identitySource: visitorIdSource,
+    storageAvailable,
+    sessionStorageAvailable,
     track,
     flush,
   };
@@ -248,6 +292,13 @@
   if (enabled && readStorage(sessionStorage, SESSION_STARTED_KEY) !== sessionId) {
     writeStorage(sessionStorage, SESSION_STARTED_KEY, sessionId);
     track('session_start', {});
+  }
+  if (enabled) {
+    const path = location.pathname;
+    track('page_view', {});
+    if (path === '/cart' || path.startsWith('/cart/')) track('view_cart', {});
+    if (path === '/shipping' || path.startsWith('/shipping/')) track('view_shipping_policy', {});
+    if (path === '/returns' || path.startsWith('/returns/')) track('view_return_policy', {});
   }
 
   /* ---------------------------------------------------------------- 維護公告 */
@@ -337,6 +388,9 @@
           language: navigator.language || '',
           deviceKey,
           environment,
+          internal,
+          identitySource: visitorIdSource,
+          storageAvailable,
           utm: { ...utm },
           utmSource: utm.utm_source || '',
           utmMedium: utm.utm_medium || '',
