@@ -141,6 +141,7 @@
       return false;
     }
   })();
+  const webdriver = Boolean(navigator.webdriver);
   let visitorIdSource = 'generated';
   let visitorId = readStorage(localStorage, VISITOR_KEY);
   if (validVisitorId(visitorId)) visitorIdSource = 'localStorage';
@@ -298,6 +299,7 @@
     identitySource: visitorIdSource,
     storageAvailable,
     sessionStorageAvailable,
+    webdriver,
     sessionIdleMinutes: SESSION_IDLE_MS / 60000,
     track,
     flush,
@@ -418,6 +420,7 @@
           internal,
           identitySource: visitorIdSource,
           storageAvailable,
+          webdriver,
           utm: { ...utm },
           utmSource: utm.utm_source || '',
           utmMedium: utm.utm_medium || '',
