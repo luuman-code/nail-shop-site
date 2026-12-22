@@ -104,12 +104,14 @@
     page: 1,
     showSimilar: false,
   };
-  const panels = [];
   let shopEmpty = document.getElementById('shopEmpty');
   let extras = document.getElementById('shopV2Extras');
+  let tagPicker = null;
   let facetDialog = null;
-  let facetDialogPanel = null;
-  let mobileCount = null;
+  let facetDialogTitle = null;
+  let facetDialogSummary = null;
+  let facetDialogBody = null;
+  let activeFacetId = '';
   let aiQuota = null;
   let aiLoading = false;
   let aiNotice = '';
@@ -119,6 +121,7 @@
   let restockMessage = null;
   let restockButton = null;
   let searchTimer = 0;
+  let coverWarmToken = 0;
   let lastResultCount = 0;
   let lastSparseReport = '';
   let lastSimilarReport = '';
@@ -576,59 +579,143 @@
     );
   }
 
-  function buildFacetPanel({ dialog = false } = {}) {
-    const wrap = el('div', { class: `shop-facet-panel${dialog ? ' shop-facet-panel--dialog' : ''}` });
-    wrap.append(
+  function facetTagsNode(facet) {
+    const tags = el('div', { class: 'shop-facet-tags shop-facet-dialog-tags' });
+    if (facet.id === 'color') {
+      families.forEach((family) => tags.append(facetTagButton('color', family.id, { family: true })));
+    }
+    facet.tags.forEach((tag) => tags.append(facetTagButton(facet.id, tag.id)));
+    return tags;
+  }
+
+  function colorModeControl() {
+    return el(
+      'div',
+      { class: 'shop-color-mode' },
       el(
         'div',
-        { class: 'shop-facet-intro' },
-        el('div', {}, el('strong', {}, '找款式'), el('p', { class: 'small muted' }, '同一分面可複選：預設任選其一，也可切換為都要具備；不同分面會同時符合。顏色可選只看主色或包含搭配色。')),
-        el('button', { type: 'button', class: 'btn btn--sm', 'data-facet-clear-all': '1' }, '清除全部條件'),
+        { class: 'shop-color-mode__head' },
+        el('strong', {}, '顏色比對模式'),
+        el('p', { class: 'small muted' }, '先選擇顏色要比對到什麼程度；這會影響上方顏色標籤的篩選結果。'),
+      ),
+      el(
+        'div',
+        { class: 'shop-color-mode__buttons' },
+        el(
+          'button',
+          { type: 'button', class: 'shop-color-mode__btn', 'data-color-mode': 'dominant', 'aria-pressed': 'false' },
+          el('strong', {}, '只看主色'),
+          el('span', {}, '只比對商品主色'),
+        ),
+        el(
+          'button',
+          { type: 'button', class: 'shop-color-mode__btn', 'data-color-mode': 'any', 'aria-pressed': 'false' },
+          el('strong', {}, '含搭配色'),
+          el('span', {}, '也包含搭配的顏色'),
+        ),
       ),
     );
-    const gridEl = el('div', { class: 'shop-facet-grid' });
-    for (const facet of facets) {
-      const card = el('section', { class: 'shop-tag-layer shop-facet-card', 'data-facet-card': facet.id });
-      const head = el(
-        'div',
-        { class: 'shop-tag-layer__head' },
-        el('div', {}, el('h3', {}, facet.label), el('p', { class: 'small muted', 'data-facet-summary': facet.id }, '尚未選擇')),
-        el('button', { type: 'button', class: 'btn btn--sm', 'data-facet-clear': facet.id }, '清除'),
+  }
+
+  function buildTagPicker() {
+    const picker = el('section', { class: 'shop-tag-picker', id: 'shopV2TagPicker', 'aria-label': '標籤選擇' });
+    // 舊版清單的按鈕保留在頁面上；V2 時把它移到新的標籤選擇區，避免出現兩顆「清除」。
+    let clear = document.getElementById('shopClear');
+    if (clear) {
+      clear.textContent = '清除全部條件';
+      clear.setAttribute('data-facet-clear-all', '1');
+      clear.hidden = false;
+    } else {
+      clear = el(
+        'button',
+        { type: 'button', class: 'btn btn--sm btn--ghost', id: 'shopClear', 'data-facet-clear-all': '1' },
+        '清除全部條件',
       );
-      card.append(head);
-      const controls = el('div', { class: 'shop-facet-controls' });
-      if (facet.id === 'color') {
-        controls.append(
-          el(
-            'div',
-            { class: 'shop-facet-toggle', 'data-color-mode-wrap': '1' },
-            el('span', { class: 'small muted' }, '顏色比對'),
-            el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-color-mode': 'dominant', 'aria-pressed': 'false' }, '只看主色'),
-            el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-color-mode': 'any', 'aria-pressed': 'false' }, '含搭配色'),
-          ),
-        );
-      }
-      controls.append(
+    }
+    picker.append(
+      el(
+        'div',
+        { class: 'shop-tag-picker__head' },
         el(
           'div',
-          { class: 'shop-facet-toggle', 'data-facet-match-wrap': facet.id, hidden: true },
-          el('span', { class: 'small muted' }, '同分面多選'),
-          el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-facet-match': 'any', 'aria-pressed': 'false' }, '任選其一'),
-          el('button', { type: 'button', class: 'shop-facet-toggle__btn', 'data-facet-match': 'all', 'aria-pressed': 'false' }, '都要具備'),
+          {},
+          el('h2', { class: 'shop-tag-picker__title' }, '標籤選擇'),
+          el('p', { class: 'small muted shop-tag-picker__hint' }, '點選類別，再選擇想要的標籤；不同類別會同時符合。'),
+        ),
+        clear,
+      ),
+    );
+    const grid = el('div', { class: 'shop-tag-picker__grid' });
+    for (const facet of facets) {
+      const count = el('span', { class: 'shop-tag-category__count', 'data-facet-selected-count': facet.id, hidden: true }, '0');
+      const mode = el('span', { class: 'shop-tag-category__mode', 'data-facet-mode': facet.id, hidden: true }, '');
+      grid.append(
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'shop-tag-category',
+            'data-open-facet': facet.id,
+            'aria-haspopup': 'dialog',
+            'aria-controls': 'shopFacetDialog',
+          },
+          el('span', { class: 'shop-tag-category__label' }, facet.label),
+          el(
+            'span',
+            { class: 'shop-tag-category__meta' },
+            count,
+            mode,
+            el('span', { class: 'shop-tag-category__arrow', 'aria-hidden': 'true' }, '›'),
+          ),
         ),
       );
-      card.append(controls);
-      const tags = el('div', { class: 'shop-facet-tags' });
-      if (facet.id === 'color') {
-        families.forEach((family) => tags.append(facetTagButton('color', family.id, { family: true })));
-      }
-      facet.tags.forEach((tag) => tags.append(facetTagButton(facet.id, tag.id)));
-      card.append(tags);
-      gridEl.append(card);
     }
-    wrap.append(gridEl);
-    panels.push(wrap);
-    return wrap;
+    picker.append(grid);
+    return picker;
+  }
+
+  function buildFacetDialog() {
+    facetDialogTitle = el('strong', { id: 'shopFacetDialogTitle' }, '標籤');
+    facetDialogSummary = el('p', { class: 'small muted', 'data-facet-dialog-summary': '' }, '選擇想要的標籤，可複選。');
+    facetDialogBody = el('div', { class: 'shop-v2-dialog__body shop-facet-dialog__body' });
+    facetDialog = el(
+      'dialog',
+      { class: 'shop-tag-dialog shop-v2-dialog shop-facet-dialog', id: 'shopFacetDialog', 'aria-labelledby': 'shopFacetDialogTitle' },
+      el(
+        'div',
+        { class: 'shop-tag-dialog__bar' },
+        el('div', {}, facetDialogTitle, facetDialogSummary),
+        el('button', { type: 'button', class: 'btn btn--sm', 'data-v2-dialog-close': '1' }, '完成'),
+      ),
+      facetDialogBody,
+    );
+    facetDialog.addEventListener('click', (event) => {
+      if (event.target === facetDialog || event.target.closest('[data-v2-dialog-close]')) facetDialog.close?.();
+    });
+    facetDialog.addEventListener('close', () => {
+      document.documentElement.classList.remove('is-tag-dialog-open');
+      activeFacetId = '';
+    });
+    document.body.append(facetDialog);
+  }
+
+  function openFacetDialog(facetId) {
+    const facet = facetById.get(facetId);
+    if (!facet || !facetDialog || !facetDialogBody) return;
+    activeFacetId = facet.id;
+    facetDialogTitle.textContent = facet.label;
+    facetDialogSummary.textContent = facet.id === 'color' ? '先選顏色比對模式，再選顏色標籤。' : '選擇想要的標籤，可複選。';
+    const body = el('div', { class: 'shop-facet-dialog__content' });
+    if (facet.id === 'color') body.append(colorModeControl());
+    body.append(facetTagsNode(facet));
+    facetDialogBody.replaceChildren(body);
+    paintFacets(lastResultCount);
+    if (typeof facetDialog.showModal === 'function') {
+      if (!facetDialog.open) facetDialog.showModal();
+    } else {
+      facetDialog.setAttribute('open', '');
+    }
+    document.documentElement.classList.add('is-tag-dialog-open');
   }
 
   function onFacetClick(event) {
@@ -637,25 +724,9 @@
       clearFilters();
       return;
     }
-    const clear = event.target.closest('[data-facet-clear]');
-    if (clear) {
-      const facet = clear.dataset.facetClear;
-      state.query.facets[facet].tags = [];
-      markManual();
-      state.page = 1;
-      render();
-      track('filter', { dimension: facet, value: 'clear' });
-      return;
-    }
-    const match = event.target.closest('[data-facet-match]');
-    if (match) {
-      const facet = match.closest('[data-facet-match-wrap]')?.dataset.facetMatchWrap;
-      if (!facet) return;
-      state.query.facets[facet].match = match.dataset.facetMatch === 'all' ? 'all' : 'any';
-      markManual();
-      state.page = 1;
-      render();
-      track('filter', { dimension: `${facet}.match`, value: state.query.facets[facet].match });
+    const open = event.target.closest('[data-open-facet]');
+    if (open) {
+      openFacetDialog(open.dataset.openFacet);
       return;
     }
     const mode = event.target.closest('[data-color-mode]');
@@ -699,41 +770,49 @@
       counts.set(key, count);
       return count;
     };
-    for (const panel of panels) {
-      panel.querySelectorAll('[data-facet-card]').forEach((card) => {
-        const facetId = card.dataset.facetCard;
+    if (tagPicker) {
+      tagPicker.querySelectorAll('[data-open-facet]').forEach((button) => {
+        const facetId = button.dataset.openFacet;
         const spec = state.query.facets[facetId];
-        const selected = spec?.tags || [];
-        card.querySelectorAll('[data-facet-tag]').forEach((button) => {
-          const pressed = selected.includes(button.dataset.facetTag);
-          button.setAttribute('aria-pressed', String(pressed));
-          const countEl = button.querySelector('[data-facet-count]');
-          if (countEl) countEl.textContent = String(getCount(facetId, button.dataset.facetTag));
-        });
-        const summary = card.querySelector('[data-facet-summary]');
-        if (summary) {
-          const labels = selected.map(tagLabel);
-          summary.textContent = labels.length ? `已選：${labels.join('、')}` : '尚未選擇';
+        const count = spec?.tags?.length || 0;
+        button.classList.toggle('is-active', count > 0);
+        const countEl = button.querySelector('[data-facet-selected-count]');
+        if (countEl) {
+          countEl.textContent = String(count);
+          countEl.hidden = count === 0;
         }
-        const matchWrap = card.querySelector('[data-facet-match-wrap]');
-        if (matchWrap) matchWrap.hidden = selected.length < 2;
-        card.querySelectorAll('[data-facet-match]').forEach((button) => {
-          button.setAttribute('aria-pressed', String((spec?.match || 'any') === button.dataset.facetMatch));
-        });
-        card.querySelectorAll('[data-color-mode]').forEach((button) => {
-          button.setAttribute('aria-pressed', String((spec?.mode || 'dominant') === button.dataset.colorMode));
-        });
+        const modeEl = button.querySelector('[data-facet-mode]');
+        if (modeEl) {
+          if (facetId === 'color') {
+            modeEl.hidden = false;
+            modeEl.textContent = spec?.mode === 'any' ? '含搭配色' : '只看主色';
+          } else {
+            modeEl.hidden = true;
+          }
+        }
       });
     }
-    const selectedTagCount = Object.values(state.query.facets).reduce((sum, facet) => sum + facet.tags.length, 0);
-    if (mobileCount) {
-      const count = selectedTagCount +
-        state.query.hard.categoryIds.length +
-        state.query.hard.shapeIds.length +
-        (state.query.hard.priceMin != null || state.query.hard.priceMax != null ? 1 : 0) +
-        Object.keys(state.query.exclude || {}).length;
-      mobileCount.textContent = String(count);
-      mobileCount.hidden = count === 0;
+    if (activeFacetId && facetDialogBody) {
+      facetDialogBody.querySelectorAll('[data-facet-tag]').forEach((button) => {
+        const facetId = button.dataset.facetId;
+        const spec = state.query.facets[facetId];
+        const selected = spec?.tags || [];
+        button.setAttribute('aria-pressed', String(selected.includes(button.dataset.facetTag)));
+        const countEl = button.querySelector('[data-facet-count]');
+        if (countEl) countEl.textContent = String(getCount(facetId, button.dataset.facetTag));
+      });
+      facetDialogBody.querySelectorAll('[data-color-mode]').forEach((button) => {
+        const spec = state.query.facets.color;
+        button.setAttribute('aria-pressed', String((spec?.mode || 'dominant') === button.dataset.colorMode));
+      });
+      if (facetDialogSummary) {
+        const labels = (state.query.facets[activeFacetId]?.tags || []).map(tagLabel);
+        facetDialogSummary.textContent = labels.length
+          ? `已選：${labels.join('、')}`
+          : activeFacetId === 'color'
+            ? '先選顏色比對模式，再選顏色標籤。'
+            : '選擇想要的標籤，可複選。';
+      }
     }
     if (restockButton) restockButton.dataset.strictCount = String(strictCount);
   }
@@ -825,12 +904,56 @@
       render();
       track('pagination', { value: page });
       document.getElementById('shopGrid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      window.setTimeout(() => window.MellowPrefetch?.visible?.(4), 420);
     };
     pager.append(
       el('button', { type: 'button', class: 'btn btn--sm', disabled: state.page <= 1, onclick: () => go(state.page - 1) }, '← 上一頁'),
       el('span', { class: 'small muted', 'aria-current': 'page' }, `第 ${state.page} / ${Math.max(1, totalPages)} 頁`),
       el('button', { type: 'button', class: 'btn btn--sm', disabled: state.page >= totalPages, onclick: () => go(state.page + 1) }, '下一頁 →'),
     );
+  }
+
+  function preloadCardCover(item) {
+    const img = item?.querySelector('.product-card__media img');
+    if (!img) return;
+    if (img.complete && img.naturalWidth > 0) return;
+    const preload = new Image();
+    preload.decoding = 'async';
+    try {
+      preload.fetchPriority = 'low';
+    } catch {
+      /* 舊版瀏覽器不支援 fetchPriority，仍可由 Image() 預取。 */
+    }
+    if (img.srcset) {
+      preload.sizes = img.sizes || '';
+      preload.srcset = img.srcset;
+    }
+    preload.src = img.src;
+  }
+
+  function warmPageCovers(entries) {
+    entries.forEach((entry, index) => {
+      const item = itemBySku.get(entry.sku);
+      const img = item?.querySelector('.product-card__media img');
+      if (!img) return;
+      img.loading = index < 4 ? 'eager' : 'lazy';
+      img.setAttribute('fetchpriority', index === 0 ? 'high' : 'auto');
+    });
+  }
+
+  function warmNextPageCovers(strict, start, totalPages) {
+    const token = (coverWarmToken += 1);
+    if (state.page >= totalPages) return;
+    const next = strict.slice(start + PAGE_SIZE, start + PAGE_SIZE + 4);
+    const run = () => {
+      if (token !== coverWarmToken) return;
+      next.forEach((entry) => preloadCardCover(itemBySku.get(entry.sku)));
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(run, { timeout: 1800 });
+    } else {
+      window.setTimeout(run, 900);
+    }
   }
 
   function relaxVariants() {
@@ -1096,10 +1219,13 @@
       if (item) grid.append(item);
     });
     const start = (state.page - 1) * PAGE_SIZE;
-    strict.slice(start, start + PAGE_SIZE).forEach((entry) => {
+    const visibleEntries = strict.slice(start, start + PAGE_SIZE);
+    visibleEntries.forEach((entry) => {
       const item = itemBySku.get(entry.sku);
       if (item) item.hidden = false;
     });
+    warmPageCovers(visibleEntries);
+    warmNextPageCovers(strict, start, totalPages);
     if (shopEmpty) shopEmpty.hidden = strict.length > 0;
     grid.hidden = strict.length === 0;
     const count = document.getElementById('shopCount');
@@ -1109,7 +1235,10 @@
         : `共 ${entries.length} 款`;
     }
     const clearTop = document.getElementById('shopClear');
-    if (clearTop) clearTop.hidden = !hasActiveState();
+    if (clearTop) {
+      clearTop.hidden = false;
+      clearTop.disabled = !hasActiveState();
+    }
     const saveSearch = document.getElementById('shopSaveSearch');
     if (saveSearch) saveSearch.hidden = !hasActiveState();
     paintFacets(strict.length);
@@ -1118,6 +1247,7 @@
     renderPager(strict.length, totalPages);
     renderExtras(strict);
     syncUrl();
+    window.MellowPrefetch?.visible?.(4);
   }
 
   function clearFilters() {
@@ -1135,7 +1265,6 @@
   }
 
   function bindEvents() {
-    for (const panel of panels) panel.addEventListener('click', onFacetClick);
     extras?.addEventListener('click', (event) => {
       const card = event.target.closest('[data-similar-sku]');
       if (card) track('similar_click', { sku: card.dataset.similarSku, contractVersion: 2 });
@@ -1258,58 +1387,14 @@
     });
   }
 
-  function setupMobileDialog() {
+  function setupTagPicker() {
     const anchor = document.getElementById('shopSelected');
     if (!anchor) return;
-    const mobile = el(
-      'div',
-      { class: 'shop-v2-mobile' },
-      el('button', { type: 'button', class: 'shop-tag-open', 'aria-haspopup': 'dialog' },
-        el('span', {}, '篩選條件'),
-        el('span', { class: 'shop-tag-open__count', hidden: true }, '0'),
-      ),
-    );
-    anchor.after(mobile);
-    mobileCount = mobile.querySelector('.shop-tag-open__count');
-    mobile.querySelector('button').addEventListener('click', () => {
-      if (!facetDialog) return;
-      if (typeof facetDialog.showModal === 'function') {
-        if (!facetDialog.open) facetDialog.showModal();
-      } else {
-        facetDialog.setAttribute('open', '');
-      }
-      document.documentElement.classList.add('is-tag-dialog-open');
-    });
-    facetDialog = el(
-      'dialog',
-      { class: 'shop-tag-dialog shop-v2-dialog', 'aria-label': '篩選條件' },
-      el(
-        'div',
-        { class: 'shop-tag-dialog__bar' },
-        el('span', { class: 'small muted' }, '選擇顏色、風格、圖案、工藝、質感與場合'),
-        el('button', { type: 'button', class: 'btn btn--sm', 'data-v2-dialog-close': '1' }, '完成'),
-      ),
-    );
-    facetDialogPanel = buildFacetPanel({ dialog: true });
-    facetDialog.append(el('div', { class: 'shop-v2-dialog__body' }, facetDialogPanel));
-    facetDialog.addEventListener('click', (event) => {
-      if (event.target === facetDialog || event.target.closest('[data-v2-dialog-close]')) {
-        facetDialog.close?.();
-      }
-    });
-    facetDialog.addEventListener('close', () => {
-      document.documentElement.classList.remove('is-tag-dialog-open');
-    });
-    document.body.append(facetDialog);
-  }
-
-  function setupDesktopPanel() {
-    const anchor = document.getElementById('shopSelected');
-    if (!anchor) return;
-    const panel = buildFacetPanel();
-    panel.id = 'shopV2Panel';
-    panel.classList.add('shop-v2-panel');
-    anchor.after(panel);
+    tagPicker = buildTagPicker();
+    anchor.after(tagPicker);
+    buildFacetDialog();
+    tagPicker.addEventListener('click', onFacetClick);
+    facetDialog.addEventListener('click', onFacetClick);
   }
 
   function setupExtras() {
@@ -1357,8 +1442,7 @@
   setupLegacyUiHidden();
   setupShapeOptions();
   setupExtras();
-  setupDesktopPanel();
-  setupMobileDialog();
+  setupTagPicker();
   bindEvents();
   readUrl();
   syncInputs();

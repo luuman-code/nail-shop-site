@@ -867,20 +867,21 @@
     const runId = (coverPrefetchRun += 1);
     const keys = [];
     keys.push(currentSku);
-    for (let index = timelineIndex + 1; index < timeline.length && keys.length < 6; index += 1) {
+    for (let index = timelineIndex + 1; index < timeline.length && keys.length < 4; index += 1) {
       if (!isBoxEntry(timeline[index])) keys.push(timeline[index]);
     }
-    if (peekSku && !isBoxEntry(peekSku) && keys.length < 6) keys.push(peekSku);
-    for (let index = timelineIndex - 1; index >= 0 && keys.length < 8; index -= 1) {
+    if (peekSku && !isBoxEntry(peekSku) && keys.length < 4) keys.push(peekSku);
+    for (let index = timelineIndex - 1; index >= 0 && keys.length < 5; index -= 1) {
       if (!isBoxEntry(timeline[index])) keys.push(timeline[index]);
     }
     let position = 0;
     const run = () => {
       if (runId !== coverPrefetchRun || position >= keys.length) return;
       const sku = keys[position];
+      const rank = position;
       position += 1;
-      preloadCover(sku, { priority: position < 3 ? 'high' : 'low', highRes: position < 3 });
-      window.setTimeout(run, position < 3 ? 0 : 80);
+      preloadCover(sku, { priority: rank < 2 ? 'high' : 'low', highRes: rank < 2 });
+      window.setTimeout(run, rank < 2 ? 0 : 80);
     };
     window.setTimeout(run, 0);
   }
@@ -2541,7 +2542,7 @@
     const img = $('cardGalleryImg');
     const current = galleryImages[galleryIndex];
     if (img) {
-      img.src = current.image;
+      img.src = current.original || current.image;
       img.alt = current.alt || '';
     }
     $('cardGalleryCount').textContent = `${galleryIndex + 1} / ${galleryImages.length}`;
@@ -2562,6 +2563,7 @@
     galleryImages = detail?.images?.length
       ? detail.images.map((src, index) => ({
           image: detail.imageLarge?.[index] || src,
+          original: detail.imageOriginal?.[index] || '',
           alt: detail.altTexts?.[index] || summary.name,
         }))
       : [{ image: summary.coverLarge || summary.image, alt: summary.imageAlt || summary.name }];
