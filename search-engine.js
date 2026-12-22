@@ -820,6 +820,7 @@
       const tags = splitList(input.tags ?? product.tags);
       const primaryTags = splitList(input.primaryTags ?? product.primaryTags);
       const secondaryTags = splitList(input.secondaryTags ?? product.secondaryTags);
+      const tagMode = String(input.tagMode ?? product.tagMode ?? '');
       const shapes = splitList(
         input.shapes ??
           product.shapes ??
@@ -838,9 +839,12 @@
           ? taxonomy.shapeIdsFrom(shapes)
           : [];
       const rawProfile = input.tagProfile ?? product.tagProfile;
-      const profileItems = rawProfile
-        ? profileItemsFromRaw(rawProfile)
-        : profileItemsFromLegacy(primaryTags, secondaryTags);
+      const profileItems =
+        tagMode === 'manual'
+          ? profileItemsFromLegacy(primaryTags, secondaryTags)
+          : rawProfile
+            ? profileItemsFromRaw(rawProfile)
+            : profileItemsFromLegacy(primaryTags, secondaryTags);
       const profileStatus = rawProfile
         ? String(rawProfile.status || 'draft')
         : profileItems.length
