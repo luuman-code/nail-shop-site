@@ -8,6 +8,8 @@
   const VISITOR_KEY = 'mellow_visitor_id_v1';
   const COOKIE_MAX_AGE = 60 * 60 * 24 * 400;
   const SESSION_KEY = 'mellow_session_id_v1';
+  const SESSION_LAST_ACTIVE_KEY = 'mellow_session_last_active_v1';
+  const SESSION_IDLE_MS = 30 * 60 * 1000;
   const QUEUE_KEY = 'mellow_event_queue_v1';
   const INTERNAL_KEY = 'mellow_internal_v1';
   const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(location.hostname);
@@ -155,10 +157,22 @@
   writeCookie(VISITOR_KEY, visitorId);
   writeStorage(sessionStorage, VISITOR_KEY, visitorId);
   let sessionId = readStorage(sessionStorage, SESSION_KEY);
+  const previousSessionActivity = Number(readStorage(sessionStorage, SESSION_LAST_ACTIVE_KEY)) || 0;
   if (!/^[a-zA-Z0-9_-]{8,80}$/.test(sessionId)) {
     sessionId = makeId('s');
     writeStorage(sessionStorage, SESSION_KEY, sessionId);
+  } else if (previousSessionActivity && Date.now() - previousSessionActivity > SESSION_IDLE_MS) {
+    // 同一分頁閒置超過 30 分鐘，重新起算 session；visitorId 不變。
+    sessionId = makeId('s');
+    writeStorage(sessionStorage, SESSION_KEY, sessionId);
+    try {
+      sessionStorage.removeItem(QUEUE_KEY);
+      sessionStorage.removeItem('mellow_attribution_v1');
+    } catch {
+      /* storage 不可用時維持既有 fallback */
+    }
   }
+  writeStorage(sessionStorage, SESSION_LAST_ACTIVE_KEY, String(Date.now()));
   let internal = false;
   if (internalRequested) {
     writeStorage(localStorage, INTERNAL_KEY, '1');
@@ -284,9 +298,22 @@
     identitySource: visitorIdSource,
     storageAvailable,
     sessionStorageAvailable,
+    sessionIdleMinutes: SESSION_IDLE_MS / 60000,
     track,
     flush,
   };
+
+  // 只有真實操作才延長 session；page_dwell / pagehide 這類收尾事件不算。
+  let lastActivityWriteAt = 0;
+  const touchSession = () => {
+    const now = Date.now();
+    if (now - lastActivityWriteAt < 1000) return;
+    lastActivityWriteAt = now;
+    writeStorage(sessionStorage, SESSION_LAST_ACTIVE_KEY, String(now));
+  };
+  for (const type of ['pointerdown', 'keydown', 'touchstart', 'scroll']) {
+    window.addEventListener(type, touchSession, { passive: true });
+  }
 
   const SESSION_STARTED_KEY = 'mellow_session_started_v1';
   if (enabled && readStorage(sessionStorage, SESSION_STARTED_KEY) !== sessionId) {
