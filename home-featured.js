@@ -1,8 +1,7 @@
 /* 首頁「質感選款」：從全部可販售商品隨機挑 4 款，固定雙數；定期換一批，滑鼠／鍵盤停留時暫停。
    換批時先預載下一批圖片，再用交錯淡出／淡入與輕微上浮動畫，避免卡片突然跳換。 */
 (function () {
-  const grid = document.getElementById('featuredGrid');
-  const pool = document.getElementById('featuredPool');
+  function initCarousel(grid, pool) {
   if (!grid || !pool) return;
 
   const cards = [...pool.querySelectorAll('.product-card-wrap')];
@@ -175,4 +174,12 @@
     if (!next || !grid.contains(next)) focused = false;
   });
   reduceMotion.addEventListener('change', schedule);
+  }
+
+  for (const [gridId, poolId] of [
+    ['featuredGrid', 'featuredPool'],
+    ['newArrivalsGrid', 'newArrivalsPool'],
+  ]) {
+    initCarousel(document.getElementById(gridId), document.getElementById(poolId));
+  }
 })();
