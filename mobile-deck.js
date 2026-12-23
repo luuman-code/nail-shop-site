@@ -81,6 +81,7 @@
   });
   const v2Taxonomy = searchData?.taxonomy || {};
   const v2FacetList = searchData?.facets || [];
+  const v2ColorFamilies = Array.isArray(v2Taxonomy.colorFamilies) ? v2Taxonomy.colorFamilies : [];
   const v2TagById = new Map();
   for (const tag of v2Taxonomy.tags || []) v2TagById.set(tag.id, tag);
   for (const family of v2Taxonomy.colorFamilies || []) {
@@ -151,6 +152,7 @@
   let cardBoxIssueKey = '';
   let cardBoxClaimedId = '';
   let searchDraft = null;
+  let cardActiveFacetId = '';
   let aiQuota = null;
   let aiLoading = false;
   let aiResetTimer = 0;
@@ -1082,7 +1084,7 @@
           h(
             'button',
             {
-              class: 'btn btn--cart mcard-buybtn',
+              class: 'btn btn--cart mcard-buybtn mcard-buybtn--cart',
               type: 'button',
               disabled: soldOut,
               onclick: interactive ? () => openQuickAdd(sku, 'cart') : undefined,
@@ -2625,8 +2627,10 @@
       if (primarySection) primarySection.hidden = true;
       const secondarySection = $('cardSecondarySection');
       if (secondarySection) secondarySection.hidden = true;
-      const v2Section = $('cardV2FacetsSection');
-      if (v2Section) v2Section.hidden = false;
+      const tagSection = $('cardV2TagSection');
+      if (tagSection) tagSection.hidden = false;
+      const footerClear = $('cardSearchClear');
+      if (footerClear) footerClear.hidden = true;
       const shape = $('cardSearchShape');
       if (shape) {
         shape.replaceChildren(
@@ -2649,9 +2653,13 @@
           ...(catalog.filters?.sortOptions || []).map((item) => h('option', { value: item.value }, item.label)),
         );
       }
-      buildV2FacetPanel();
+      buildV2TagPicker();
       return;
     }
+    const legacyTagSection = $('cardV2TagSection');
+    if (legacyTagSection) legacyTagSection.hidden = true;
+    const legacyFooterClear = $('cardSearchClear');
+    if (legacyFooterClear) legacyFooterClear.hidden = false;
     if (category) {
       category.replaceChildren(
         h('option', { value: '' }, '全部分類'),
@@ -3047,10 +3055,190 @@
     });
   }
 
+  function cardFacetTagButton(facetId, tagId) {
+    return h(
+      'button',
+      {
+        type: 'button',
+        class: 'tag-chip shop-facet-chip mcard-facet-chip',
+        'data-facet-tag': tagId,
+        'data-facet-id': facetId,
+        'aria-pressed': 'false',
+        title: v2TagLabel(tagId),
+        onclick: () => toggleCardFacetTag(facetId, tagId),
+      },
+      v2TagLabel(tagId),
+      h('span', { class: 'tag-chip__count', 'data-facet-count': '1' }, '…'),
+    );
+  }
+
+  function toggleCardFacetTag(facetId, tagId) {
+    if (!searchDraft) return;
+    const list = searchDraft.query.facets[facetId].tags;
+    const index = list.indexOf(tagId);
+    if (index >= 0) list.splice(index, 1);
+    else list.push(tagId);
+    v2AfterFacetChange();
+  }
+
+  function cardColorModeControl() {
+    return h(
+      'div',
+      { class: 'shop-color-mode' },
+      h(
+        'div',
+        { class: 'shop-color-mode__head' },
+        h('strong', {}, '顏色比對模式'),
+        h('p', { class: 'small muted' }, '先選擇顏色要比對到什麼程度；這會影響上方顏色標籤的篩選結果。'),
+      ),
+      h(
+        'div',
+        { class: 'shop-color-mode__buttons' },
+        ...['dominant', 'any'].map((mode) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'shop-color-mode__btn',
+              'data-color-mode': mode,
+              'aria-pressed': 'false',
+              onclick: () => {
+                if (!searchDraft) return;
+                searchDraft.query.facets.color.mode = mode;
+                v2AfterFacetChange();
+              },
+            },
+            h('strong', {}, mode === 'dominant' ? '只看主色' : '含搭配色'),
+            h('span', {}, mode === 'dominant' ? '只比對商品主色' : '也包含搭配的顏色'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function buildCardFacetDialogBody(facetId) {
+    const facet = v2FacetList.find((row) => row.id === facetId);
+    const body = $('cardFacetDialogBody');
+    if (!facet || !body) return;
+    const content = h('div', { class: 'shop-facet-dialog__content' });
+    if (facetId === 'color') content.append(cardColorModeControl());
+    const tags = h('div', { class: 'shop-facet-tags shop-facet-dialog-tags mcard-facet-tags' });
+    if (facetId === 'color') {
+      for (const family of v2ColorFamilies) tags.append(cardFacetTagButton('color', family.id));
+    }
+    for (const tag of facet.tags || []) tags.append(cardFacetTagButton(facetId, tag.id));
+    content.append(tags);
+    body.replaceChildren(content);
+  }
+
+  function openCardFacetDialog(facetId) {
+    const facet = v2FacetList.find((row) => row.id === facetId);
+    if (!facet) return;
+    cardActiveFacetId = facetId;
+    const title = $('cardFacetDialogTitle');
+    if (title) title.textContent = facet.label;
+    const summary = $('cardFacetDialogSummary');
+    if (summary) summary.textContent = facetId === 'color' ? '先選顏色比對模式，再選顏色標籤。' : '選擇想要的標籤，可複選。';
+    buildCardFacetDialogBody(facetId);
+    openDialog($('cardFacetDialog'));
+    paintV2TagPicker();
+  }
+
+  function buildV2TagPicker() {
+    const grid = $('cardTagPickerGrid');
+    if (!grid) return;
+    grid.replaceChildren(
+      ...v2FacetList.map((facet) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'shop-tag-category',
+            'data-open-facet': facet.id,
+            'aria-haspopup': 'dialog',
+            'aria-controls': 'cardFacetDialog',
+            onclick: () => openCardFacetDialog(facet.id),
+          },
+          h('span', { class: 'shop-tag-category__label' }, facet.label),
+          h(
+            'span',
+            { class: 'shop-tag-category__meta' },
+            h('span', { class: 'shop-tag-category__count', 'data-facet-selected-count': facet.id, hidden: true }, '0'),
+            h('span', { class: 'shop-tag-category__mode', 'data-facet-mode': facet.id, hidden: true }, ''),
+            h('span', { class: 'shop-tag-category__arrow', 'aria-hidden': 'true' }, '›'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function paintV2TagPicker() {
+    if (!searchDraft) return;
+    const grid = $('cardTagPickerGrid');
+    if (!grid) return;
+    if (!grid.childElementCount) buildV2TagPicker();
+    const counts = new Map();
+    const countFor = (facetId, tagId) => {
+      const key = `${facetId}:${tagId}`;
+      if (counts.has(key)) return counts.get(key);
+      const query = JSON.parse(JSON.stringify(searchDraft.query));
+      const tags = query.facets[facetId].tags;
+      if (!tags.includes(tagId)) tags.push(tagId);
+      const count = v2SearchCount(query);
+      counts.set(key, count);
+      return count;
+    };
+    grid.querySelectorAll('[data-open-facet]').forEach((button) => {
+      const facetId = button.dataset.openFacet;
+      const spec = searchDraft.query.facets[facetId];
+      const count = spec?.tags?.length || 0;
+      button.classList.toggle('is-active', count > 0);
+      const countEl = button.querySelector('[data-facet-selected-count]');
+      if (countEl) {
+        countEl.textContent = String(count);
+        countEl.hidden = count === 0;
+      }
+      const modeEl = button.querySelector('[data-facet-mode]');
+      if (modeEl) {
+        if (facetId === 'color') {
+          modeEl.hidden = false;
+          modeEl.textContent = spec?.mode === 'any' ? '含搭配色' : '只看主色';
+        } else {
+          modeEl.hidden = true;
+        }
+      }
+    });
+    const body = $('cardFacetDialogBody');
+    if (cardActiveFacetId && body) {
+      body.querySelectorAll('[data-facet-tag]').forEach((button) => {
+        const facetId = button.dataset.facetId;
+        const spec = searchDraft.query.facets[facetId];
+        button.setAttribute('aria-pressed', String((spec?.tags || []).includes(button.dataset.facetTag)));
+        const countEl = button.querySelector('[data-facet-count]');
+        if (countEl) countEl.textContent = String(countFor(facetId, button.dataset.facetTag));
+      });
+      body.querySelectorAll('[data-color-mode]').forEach((button) => {
+        button.setAttribute(
+          'aria-pressed',
+          String((searchDraft.query.facets.color?.mode || 'dominant') === button.dataset.colorMode),
+        );
+      });
+      const summary = $('cardFacetDialogSummary');
+      if (summary) {
+        const labels = (searchDraft.query.facets[cardActiveFacetId]?.tags || []).map(v2TagLabel);
+        summary.textContent = labels.length
+          ? `已選：${labels.join('、')}`
+          : cardActiveFacetId === 'color'
+            ? '先選顏色比對模式，再選顏色標籤。'
+            : '選擇想要的標籤，可複選。';
+      }
+    }
+  }
+
   function renderSearchTags() {
     if (!searchDraft) return;
     if (isV2) {
-      renderV2SearchFacets();
+      paintV2TagPicker();
       renderSearchSelected();
       return;
     }
@@ -3179,9 +3367,32 @@
     renderSearchPreview();
   }
 
+  function clearSearchDraft() {
+    if (!searchDraft) return;
+    searchDraft = emptyState();
+    syncSearchControls();
+    renderSearchTags();
+    renderSearchPreview();
+    $('cardAiResult').hidden = true;
+    $('cardAiHint').textContent = isV2
+      ? '用自然語言描述，AI 會轉成顏色、風格、圖案、工藝、質感與場合等搜尋條件。'
+      : '用自然語言描述，AI 會轉成既有的篩選條件。';
+  }
+
   function bindSearch() {
     const q = $('cardSearchQ');
     q?.addEventListener('input', onSearchInput);
+    $('cardFacetDialog')?.addEventListener('click', (event) => {
+      if (event.target === $('cardFacetDialog') || event.target.closest('[data-card-facet-close]')) {
+        closeDialog($('cardFacetDialog'));
+      }
+    });
+    $('cardFacetDialog')?.addEventListener('close', () => {
+      cardActiveFacetId = '';
+    });
+    $('cardSearch')?.addEventListener('close', () => {
+      if ($('cardFacetDialog')?.open) closeDialog($('cardFacetDialog'));
+    });
     if (isV2) {
       $('cardSearchShape')?.addEventListener('change', (event) => {
         if (!searchDraft) return;
@@ -3208,14 +3419,8 @@
         searchDraft.showSimilar = false;
         renderSearchPreview();
       });
-      $('cardSearchClear')?.addEventListener('click', () => {
-        searchDraft = emptyState();
-        syncSearchControls();
-        renderSearchTags();
-        renderSearchPreview();
-        $('cardAiResult').hidden = true;
-        $('cardAiHint').textContent = '用自然語言描述，AI 會轉成顏色、風格、圖案、工藝、質感與場合等搜尋條件。';
-      });
+      $('cardSearchClear')?.addEventListener('click', clearSearchDraft);
+      $('cardTagClear')?.addEventListener('click', clearSearchDraft);
       $('cardSearchForm')?.addEventListener('submit', (event) => {
         event.preventDefault();
         applySearchDraft();
@@ -3247,14 +3452,7 @@
       searchDraft.derived.sort = false;
       renderSearchPreview();
     });
-    $('cardSearchClear')?.addEventListener('click', () => {
-      searchDraft = emptyState();
-      syncSearchControls();
-      renderSearchTags();
-      renderSearchPreview();
-      $('cardAiResult').hidden = true;
-      $('cardAiHint').textContent = '用自然語言描述，AI 會轉成既有的篩選條件。';
-    });
+    $('cardSearchClear')?.addEventListener('click', clearSearchDraft);
     $('cardSearchForm')?.addEventListener('submit', (event) => {
       event.preventDefault();
       applySearchDraft();
@@ -3312,6 +3510,7 @@
 
   function openSearch(entryPoint = 'search') {
     searchDraft = cloneState(state);
+    if ($('cardFacetDialog')?.open) closeDialog($('cardFacetDialog'));
     syncDraftControlsFromState();
     $('cardAiResult').hidden = true;
     $('cardAiHint').textContent = isV2
