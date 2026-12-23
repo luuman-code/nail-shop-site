@@ -956,6 +956,7 @@
         'data-favorite-sku': interactive ? sku : undefined,
         'data-favorite-source': interactive ? 'mobile_card' : undefined,
         'data-favorite-name': interactive ? product.name : undefined,
+        'data-favorite-price': interactive ? product.priceTwd : undefined,
         'aria-pressed': favorite ? 'true' : 'false',
         'aria-label': favorite ? `已收藏 ${product.name}` : `收藏 ${product.name}`,
         title: favorite ? '已收藏' : '收藏',

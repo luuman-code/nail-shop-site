@@ -54,6 +54,10 @@
     ).replace(/\/+$/, '');
   const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
   const hasPii = (value) => PII_PATTERNS.some((pattern) => pattern.test(String(value || '')));
+  const cleanPrice = (value) => {
+    const n = Number(value);
+    return value !== '' && value != null && Number.isInteger(n) && n > 0 ? n : null;
+  };
 
   function normalizeProduct(value) {
     if (!value || typeof value !== 'object') return null;
@@ -84,13 +88,15 @@
   function normalizeFavorite(value) {
     const sku = cleanSku(value?.sku);
     if (!sku) return null;
+    const product = normalizeProduct(value.product);
     return {
       sku,
       addedAt: value.addedAt || new Date().toISOString(),
       count: Math.max(0, Number(value.count) || 0),
+      priceAtAdd: cleanPrice(value.priceAtAdd) ?? cleanPrice(product?.priceTwd),
       available: value.available !== false,
       status: cleanText(value.status, 20),
-      product: normalizeProduct(value.product),
+      product,
     };
   }
 
@@ -351,7 +357,7 @@
     }
   }
 
-  function updateFavoriteCount(sku, liked, count, addedAt, product = null) {
+  function updateFavoriteCount(sku, liked, count, addedAt, product = null, priceAtAdd = null) {
     const key = cleanSku(sku);
     if (!key) return;
     const index = state.favorites.findIndex((item) => item.sku === key);
@@ -362,6 +368,7 @@
         sku: key,
         addedAt: addedAt || entry.addedAt || new Date().toISOString(),
         count: Math.max(0, Number(count) || 0),
+        priceAtAdd: cleanPrice(priceAtAdd) ?? cleanPrice(entry.priceAtAdd) ?? cleanPrice(product?.priceTwd),
         available: product ? product.status === 'published' && product.availability !== 'sold_out' : entry.available !== false,
         status: product?.status || entry.status || '',
         product: product || entry.product || null,
@@ -376,7 +383,7 @@
     else if (!liked) state.favoriteCounts[key] = Math.max(0, Number(state.favoriteCounts[key] || 0) - 1);
   }
 
-  async function toggleFavorite(sku, { source = 'unknown', button = null } = {}) {
+  async function toggleFavorite(sku, { source = 'unknown', button = null, priceTwd = null } = {}) {
     if (!state.ready) await ready;
     const key = cleanSku(sku);
     if (!key) return { ok: false, error: '缺少商品編號' };
@@ -386,6 +393,7 @@
     const beforeCounts = { ...state.favoriteCounts };
     const was = favoriteOf(key);
     const shouldLike = !was;
+    const knownPrice = cleanPrice(priceTwd);
     const previousCount = favoriteCount(key);
     const optimisticCount = Math.max(0, previousCount + (shouldLike ? 1 : -1));
     updateFavoriteCount(
@@ -394,6 +402,7 @@
       optimisticCount,
       shouldLike ? new Date().toISOString() : null,
       was?.product || null,
+      shouldLike ? knownPrice : null,
     );
     notify();
     paintFavoriteButtons();
@@ -404,6 +413,7 @@
           liked: shouldLike,
           count: optimisticCount,
           addedAt: shouldLike ? favoriteOf(key)?.addedAt : null,
+          priceAtAdd: shouldLike ? cleanPrice(favoriteOf(key)?.priceAtAdd) ?? knownPrice : null,
           product: shouldLike ? favoriteOf(key)?.product || null : null,
         };
       } else {
@@ -422,6 +432,7 @@
         result?.count,
         result?.addedAt,
         result?.product || null,
+        Boolean(result?.liked) ? cleanPrice(result?.priceAtAdd) ?? knownPrice : null,
       );
       writeLocal();
       notify();
@@ -737,6 +748,7 @@
     toggleFavorite(sku, {
       source: btn.dataset.favoriteSource || 'unknown',
       button: btn,
+      priceTwd: btn.dataset.favoritePrice || null,
     });
   });
 

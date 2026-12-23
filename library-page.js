@@ -124,6 +124,50 @@
     );
   }
 
+  function priceForDisplay(value) {
+    const n = Number(value);
+    return value != null && value !== '' && Number.isFinite(n) ? n : null;
+  }
+
+  function priceBlock(entry, product) {
+    const listTwd = Number.isInteger(product.priceTwd) ? product.priceTwd : null;
+    const alert = window.MellowPriceAlerts?.changeFor?.(product.sku) || null;
+    const coupon = window.MellowCoupons?.bestForSku?.(product.sku) || null;
+    const couponFinal = priceForDisplay(Number(coupon?.finalPriceTwdCents) / 100);
+    const currentTwd = alert ? priceForDisplay(alert.effectiveTwd) : couponFinal ?? listTwd;
+    if (listTwd == null && currentTwd == null) return null;
+    const parts = [];
+    if (alert) {
+      const diff = Math.abs(Number(alert.effectiveDiffTwd) || 0);
+      const direction =
+        alert.direction === 'down' ? '降價' : alert.direction === 'up' ? '漲價' : '價格變動';
+      parts.push(
+        h(
+          'span',
+          { class: `library-price-change library-price-change--${alert.direction}` },
+          `${direction} NT$${Math.round(diff).toLocaleString('zh-TW')}`,
+        ),
+      );
+      parts.push(
+        h('span', {
+          class: 'library-price-old',
+          text: `收藏時 NT$${Number(alert.baselineTwd).toLocaleString('zh-TW')}`,
+        }),
+      );
+    }
+    parts.push(
+      h(
+        'strong',
+        { class: 'price library-card__price' },
+        `NT$${Number(currentTwd).toLocaleString('zh-TW')}`,
+      ),
+    );
+    if (listTwd != null && currentTwd != null && currentTwd < listTwd) {
+      parts.push(h('span', { class: 'library-price-coupon', text: '含驚喜盒折扣' }));
+    }
+    return h('div', { class: 'library-price-block' }, ...parts);
+  }
+
   function buildCard(entry, kind, index) {
     const product = productFor(entry);
     const recent = kind === 'recent';
@@ -245,9 +289,11 @@
         h(
           'div',
           { class: 'library-card__foot' },
-          product.priceTwd != null
-            ? h('span', { class: 'price', text: `NT$${Number(product.priceTwd).toLocaleString('zh-TW')}` })
-            : null,
+          kind === 'favorites'
+            ? priceBlock(entry, product)
+            : product.priceTwd != null
+              ? h('span', { class: 'price', text: `NT$${Number(product.priceTwd).toLocaleString('zh-TW')}` })
+              : null,
         ),
         actions,
       ),
@@ -268,6 +314,18 @@
     const container = document.getElementById('libraryFavorites');
     if (!container) return;
     const list = lib.favorites();
+    const summary = document.getElementById('libraryPriceSummary');
+    const priceChanges = window.MellowPriceAlerts?.changes?.() || [];
+    if (summary) {
+      summary.hidden = priceChanges.length === 0;
+      if (priceChanges.length) {
+        const down = priceChanges.filter((row) => row.direction === 'down').length;
+        const up = priceChanges.filter((row) => row.direction === 'up').length;
+        summary.textContent = `有 ${priceChanges.length} 款收藏價格有變動（降價 ${down} 款、漲價 ${up} 款）。`;
+      } else {
+        summary.textContent = '';
+      }
+    }
     if (!list.length) {
       container.replaceChildren(
         emptyState('還沒有收藏的款式', '在商品卡或商品頁按愛心，就會出現在這裡。', '去逛商品', '/shop/'),
@@ -639,6 +697,16 @@
     setTab(activeTab);
     renderAll();
     lib.subscribe(renderAll);
+    document.addEventListener('mellow:price-alerts', renderAll);
+    document.addEventListener('mellow:coupons', renderAll);
+    const attachPriceAlerts = () => {
+      if (!window.MellowPriceAlerts) {
+        window.setTimeout(attachPriceAlerts, 60);
+        return;
+      }
+      Promise.resolve(window.MellowPriceAlerts.ready).then(renderAll).catch(() => {});
+    };
+    attachPriceAlerts();
     Promise.resolve(lib.ready)
       .then(() => {
         renderAll();
