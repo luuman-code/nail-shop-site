@@ -863,6 +863,13 @@
     paintAiButton();
     trackSearch();
   });
+  input.search?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    const q = state.q.trim();
+    if (!q) return;
+    event.preventDefault();
+    track('search_commit', { query: q, results: lastResultCount });
+  });
   input.category?.addEventListener('change', () => {
     state.category = input.category.value;
     state.derived.category = false;

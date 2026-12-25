@@ -1284,6 +1284,13 @@
         }, 700);
       }
     });
+    input.search?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      const q = state.q.trim();
+      if (!q) return;
+      event.preventDefault();
+      track('search_commit', { query: q, results: lastResultCount });
+    });
     input.shape?.addEventListener('change', () => {
       state.query.hard.shapeIds = input.shape.value ? [input.shape.value] : [];
       markManual();

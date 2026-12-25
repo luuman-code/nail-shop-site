@@ -317,6 +317,35 @@
     window.addEventListener(type, touchSession, { passive: true });
   }
 
+  /* Phase D：首次真實互動與有效滾動旗標（不記錄輸入內容）。 */
+  let userScrollIntent = false;
+  const markScrollIntent = () => {
+    userScrollIntent = true;
+  };
+  for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
+    window.addEventListener(type, markScrollIntent, { passive: true, capture: true });
+  }
+
+  const FIRST_INTERACTION_KEY = 'mellow_first_interaction_v1';
+  if (enabled && readStorage(sessionStorage, FIRST_INTERACTION_KEY) !== sessionId) {
+    const interactionTypes = ['pointerdown', 'touchstart', 'keydown', 'wheel'];
+    const onFirstInteraction = (event) => {
+      if (readStorage(sessionStorage, FIRST_INTERACTION_KEY) === sessionId) return;
+      writeStorage(sessionStorage, FIRST_INTERACTION_KEY, sessionId);
+      track('first_interaction', {
+        interactionType: event.type,
+        trusted: event.isTrusted === true,
+        focused: document.hasFocus(),
+      });
+      for (const type of interactionTypes) {
+        window.removeEventListener(type, onFirstInteraction, true);
+      }
+    };
+    for (const type of interactionTypes) {
+      window.addEventListener(type, onFirstInteraction, { passive: true, capture: true });
+    }
+  }
+
   const SESSION_STARTED_KEY = 'mellow_session_started_v1';
   if (enabled && readStorage(sessionStorage, SESSION_STARTED_KEY) !== sessionId) {
     writeStorage(sessionStorage, SESSION_STARTED_KEY, sessionId);
@@ -486,6 +515,9 @@
   const startedAt = performance.now();
   let maxScroll = 0;
   let dwellSegment = startedAt;
+  let hiddenSince = 0;
+  const scrollMarks = new Set();
+  const scrollThresholds = [25, 50, 75, 100];
 
   const measureScroll = () => {
     const de = document.documentElement;
@@ -495,6 +527,12 @@
       return;
     }
     maxScroll = Math.max(maxScroll, Math.round(Math.min(1, window.scrollY / max) * 100));
+    if (!userScrollIntent) return;
+    for (const depth of scrollThresholds) {
+      if (maxScroll < depth || scrollMarks.has(depth)) continue;
+      scrollMarks.add(depth);
+      track('scroll_depth', { depth, scrollPct: maxScroll });
+    }
   };
   window.addEventListener('scroll', measureScroll, { passive: true });
   measureScroll();
@@ -502,22 +540,50 @@
   const sendDwell = () => {
     const now = performance.now();
     const seconds = Math.round(((now - dwellSegment) / 1000) * 10) / 10;
-    if (seconds < 1) return;
-    track('page_dwell', { sku: pageSku, seconds, scrollPct: maxScroll });
+    if (seconds >= 1) {
+      track('page_dwell', { sku: pageSku, seconds, scrollPct: maxScroll });
+      // Phase D：可見時間單獨保存；page_dwell 仍保留給 V1／舊資料。
+      track('visible_dwell', { sku: pageSku, seconds, focused: document.hasFocus() });
+    }
     dwellSegment = now;
+  };
+  const sendHiddenDwell = () => {
+    if (!hiddenSince) return;
+    const seconds = Math.round(((performance.now() - hiddenSince) / 1000) * 10) / 10;
+    hiddenSince = 0;
+    if (seconds >= 1) track('hidden_dwell', { seconds, focused: false });
   };
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       sendDwell();
+      hiddenSince = performance.now();
       flush(true);
     } else {
+      sendHiddenDwell();
       dwellSegment = performance.now();
     }
   });
   window.addEventListener('pagehide', () => {
-    sendDwell();
+    if (hiddenSince) sendHiddenDwell();
+    else sendDwell();
     flush(true);
   });
+
+  let heartbeatTimer = 0;
+  if (enabled) {
+    heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      track('session_heartbeat', { intervalSeconds: 25, focused: document.hasFocus() });
+    }, 25000);
+    window.addEventListener(
+      'pagehide',
+      () => {
+        if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = 0;
+      },
+      { once: true },
+    );
+  }
 
   /* ---------------------------------------------------------------- 商品曝光 */
   const seenImpressions = new Set();
@@ -693,6 +759,21 @@
 
     if (target.closest('[data-cart-action], #clearCart, #addItem')) return;
 
+    const cartLink = target.closest('a[href]');
+    if (cartLink) {
+      const cartHref = cartLink.getAttribute('href') || '';
+      const cartPath = new URL(cartHref, location.href).pathname;
+      if (cartPath === '/cart' || cartPath.startsWith('/cart/')) {
+        track('cart_open_action', {
+          label: labelOf(cartLink),
+          element: cartLink.id || String(cartLink.className || '').split(/\s+/)[0] || cartLink.tagName.toLowerCase(),
+          href: cartPath,
+          source: 'cart_link',
+        });
+        return;
+      }
+    }
+
     const actionable = target.closest('a[href], button, summary');
     if (!actionable || actionable === target.closest('[data-product-link]')) return;
     const href = actionable.getAttribute('href') || '';
@@ -701,6 +782,7 @@
       label: labelOf(actionable),
       element: actionable.id || String(actionable.className || '').split(/\s+/)[0] || actionable.tagName.toLowerCase(),
       href: href ? new URL(href, location.href).pathname : '',
+      trusted: event.isTrusted === true,
     });
   });
 

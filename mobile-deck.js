@@ -3455,7 +3455,9 @@
     $('cardSearchClear')?.addEventListener('click', clearSearchDraft);
     $('cardSearchForm')?.addEventListener('submit', (event) => {
       event.preventDefault();
+      const committedQuery = String(searchDraft?.q || '').trim();
       applySearchDraft();
+      if (committedQuery) track('search_commit', { query: committedQuery });
     });
     $('cardSearch')?.addEventListener('close', () => syncImpressionTimer());
   }
