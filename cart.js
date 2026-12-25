@@ -159,6 +159,25 @@
       unitPrice: Number(btn.dataset.unitPrice) || undefined,
       currency: 'TWD',
     });
+    try {
+      const communityCtx = window.MellowCommunityContext?.read?.();
+      if (
+        communityCtx &&
+        communityCtx.postId &&
+        communityCtx.productSlug &&
+        location.pathname.replace(/\/+$/, '') === `/products/${communityCtx.productSlug}` &&
+        (!communityCtx.productSku || String(communityCtx.productSku).toUpperCase() === sku)
+      ) {
+        window.MellowEngagement?.track?.('community_add_to_cart', {
+          postId: communityCtx.postId,
+          productId: communityCtx.productId || '',
+          sku,
+          qty: Number(btn.dataset.qty || 1),
+        });
+      }
+    } catch {
+      /* 歸因失敗不影響加入購物車 */
+    }
     const oldText = btn.textContent;
     btn.textContent = '已加入購物車 ✓';
     btn.disabled = true;

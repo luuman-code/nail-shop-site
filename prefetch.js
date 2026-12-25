@@ -67,7 +67,18 @@
   function markImageError(img) {
     if (!img || img.tagName !== 'IMG' || !img.closest) return;
     var media = img.closest('.product-card__media');
-    if (media) media.classList.add('is-error');
+    if (!media) return;
+    media.classList.add('is-error');
+    // 替代文字只在使用者真的遇到圖片載入失敗時才建立。
+    // 之前把文字寫在 HTML 裡再用 CSS 隱藏，文字型抓取器會把它當成頁面錯誤。
+    if (!media.querySelector('.product-card__fallback')) {
+      var fallback = document.createElement('span');
+      fallback.className = 'product-card__fallback';
+      fallback.setAttribute('role', 'img');
+      fallback.setAttribute('aria-label', '商品圖片暫時無法載入');
+      fallback.textContent = '商品圖片暫時無法載入';
+      media.append(fallback);
+    }
   }
 
   function scanBrokenCovers() {
