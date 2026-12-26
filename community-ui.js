@@ -111,21 +111,22 @@
 
   async function refresh() {
     try {
-      const me = await rawRequest('/api/public/community/auth/me');
+      const me = await rawRequest('/api/public/community/auth/me').catch(error => {
+        if (error.status && error.status < 500) throw error;
+        return rawRequest('/api/public/community/auth/me');
+      });
       state.user = me.user || null;
       state.csrfToken = me.csrfToken || '';
       state.config = me.config || await rawRequest('/api/public/community/config').catch(() => ({ enabled:false }));
     } catch (error) {
-      state.config = await rawRequest('/api/public/community/config').catch(() => ({ enabled:false }));
-      state.user = null;
-      state.csrfToken = '';
+      state.config = await rawRequest('/api/public/community/config').catch(() => state.config);
     }
     return state;
   }
 
   function safeNext(value) {
     const text = String(value || '').trim();
-    if (!text.startsWith('/') || text.startsWith('//') || text.includes('\\')) return '';
+    if (!text.startsWith('/') || text.startsWith('//') || text.includes('\\') || /[\r\n\t]/.test(text)) return '';
     return text;
   }
 
@@ -477,11 +478,18 @@
         <h2 class="community-modal__title" id="communityLoginTitle">登入社區</h2>
         <p class="community-modal__lead" data-lead>用 Email 驗證碼登入；不需要密碼。</p>
         <section data-step="email">
+          <div data-google-wrap hidden>
+            <button type="button" data-google class="club-google">
+              <img alt="" width="20" height="20" data-google-icon />
+              使用 Google 帳戶登入
+            </button>
+            <p data-google-browser class="community-form__note" hidden>請點右上角選單，選擇「在外部瀏覽器開啟」，再使用 Google 登入。也可以直接用下方 Email 驗證碼。</p>
+            <p class="community-form__note">已有會員請選原信箱。<a href="/privacy/">隱私權政策</a></p>
+          </div>
           <label class="community-field">
             <span>Email</span>
             <input type="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="you@example.com" data-email />
           </label>
-          <p class="community-form__note">同一個 Email 只會建立一個會員帳號；我們不會回覆這個 Email 是否已註冊。</p>
           <div class="community-form__error" data-error="email" hidden></div>
           <button class="community-button community-button--primary community-button--full" type="button" data-send>寄送驗證碼</button>
         </section>
@@ -535,17 +543,43 @@
     const saveButton = overlay.querySelector('[data-save-profile]');
     const resendButton = overlay.querySelector('[data-resend]');
     const targetLabel = overlay.querySelector('[data-code-target]');
+    const google = overlay.querySelector('[data-google]');
+    google.addEventListener('click', async () => {
+      google.disabled = true;
+      showError('email', '');
+      try {
+        const target = new URL(loginState.next || currentPath(), location.origin);
+        target.searchParams.delete('login');
+        target.searchParams.delete('next');
+        target.searchParams.delete('google');
+        sessionStorage.setItem('club-login-return', target.pathname + target.search + target.hash);
+        const {url} = await api('/api/public/community/auth/google/start', {method:'POST',body:{}});
+        if (new URL(url).origin !== 'https://accounts.google.com') throw new Error();
+        location.assign(url);
+      } catch {
+        showError('email', '無法開啟 Google，請再試一次或改用 Email 驗證碼。');
+      } finally {
+        google.disabled = false;
+      }
+    });
 
     const setStep = (name) => {
+      const embedded = /FBAN|FBAV|FB_IAB|Instagram|Line\/|; wv\)/i.test(navigator.userAgent);
+      const enabled = Boolean(state.config.googleEnabled);
+      overlay.querySelector('[data-google-wrap]').hidden = !enabled;
+      overlay.querySelector('[data-google-browser]').hidden = !embedded;
+      google.hidden = embedded;
+      if (enabled && !embedded) overlay.querySelector('[data-google-icon]').src = '/google-g.svg';
       for (const node of overlay.querySelectorAll('[data-step]')) node.hidden = node.dataset.step !== name;
       overlay.querySelector('[data-lead]').textContent =
         name === 'profile'
           ? '先設定一個公開暱稱，就可以開始分享與互動。'
           : name === 'code'
             ? '請輸入寄到 Email 的 6 位數驗證碼。'
-            : state.config.inviteOnly ? '目前僅限受邀會員登入。請使用受邀的 Email 收取驗證碼。' : '用 Email 驗證碼登入，不需要密碼。';
+            : state.config.inviteOnly ? '請使用受邀的信箱登入。' : enabled ? '選擇登入方式，繼續分享你的美甲日常。' : '用 Email 驗證碼登入，不需要密碼。';
       overlay.querySelector('#communityLoginTitle').textContent = name === 'profile' ? '設定公開暱稱' : '登入社區';
-      const focusTarget = name === 'profile' ? nicknameInput : name === 'code' ? codeInput : emailInput;
+      const focusTarget = name === 'profile' ? nicknameInput : name === 'code' ? codeInput : enabled ? overlay.querySelector('[role=dialog]') : emailInput;
+      if (focusTarget?.getAttribute('role') === 'dialog') focusTarget.tabIndex = -1;
       window.setTimeout(() => focusTarget?.focus(), 50);
     };
     const updateResend = () => {
@@ -720,7 +754,7 @@
   function openLogin({ onSuccess = null, next = '' } = {}) {
     if (state.user && state.user.profileComplete) {
       if (typeof onSuccess === 'function') return Promise.resolve(onSuccess());
-      if (next && next !== currentPath()) location.href = safeNext(next) || next;
+      if (safeNext(next) && next !== currentPath()) location.href = safeNext(next);
       return undefined;
     }
     if (!state.config.enabled) {
@@ -734,7 +768,7 @@
     modal.showError('email', '');
     modal.showError('code', '');
     modal.showError('profile', '');
-    if (!state.config.emailConfigured) {
+    if (!state.config.emailConfigured && !state.config.googleEnabled) {
       modal.showError('email', '會員驗證郵件尚未設定，請先聯絡客服');
     } else {
       modal.showError('email', '');
@@ -745,8 +779,8 @@
       modal.setStep('profile');
     } else {
       modal.setStep('email');
-      const stored = window.sessionStorage?.getItem('mellow_last_login_email') || '';
-      modal.emailInput.value = stored;
+      try { modal.emailInput.value = sessionStorage.getItem('mellow_last_login_email') || ''; }
+      catch { modal.emailInput.value = ''; }
     }
     modal.overlay.querySelector('[data-consent]').checked = Boolean(
       state.user?.consents && state.user.consents.privacy?.version,
@@ -995,6 +1029,24 @@
     await refresh();
     renderAccounts();
     const params = new URLSearchParams(location.search);
+    if (params.has('google') && location.pathname === '/community/') {
+      let next = '';
+      try {
+        next = safeNext(sessionStorage.getItem('club-login-return'));
+        sessionStorage.removeItem('club-login-return');
+      } catch {}
+      history.replaceState(null, '', '/community/');
+      const resume = () => {
+        if (next && next !== '/community/' && new URL(next, location.origin).origin === location.origin) location.replace(next);
+        else location.reload();
+      };
+      if (state.user?.profileComplete) {
+        if (next && next !== '/community/') resume();
+      } else {
+        openLogin({onSuccess:resume});
+        if (!state.user) loginModal?.showError('email', 'Google 登入未完成，請重試或改用 Email 驗證碼。');
+      }
+    }
     if (params.get('login') === '1' && (!state.user || !state.user.profileComplete)) {
       const next = safeNext(params.get('next') || '');
       openLogin({
