@@ -608,24 +608,32 @@
       { rootMargin: '0px 0px -8% 0px', threshold: 0.35 },
     );
   }
-  let scanQueued = false;
-  const scanCards = () => {
-    scanQueued = false;
-    if (!observer) return;
-    document.querySelectorAll('[data-product-link]').forEach((el) => {
-      if (observed.has(el)) return;
+  if (observer) {
+    const visitLink = (el) => {
+      if (!el.isConnected) {
+        if (observed.delete(el)) observer.unobserve(el);
+        return;
+      }
+      if (observed.has(el) || seenImpressions.has(`${el.dataset.sku}|${el.dataset.context || 'unknown'}`)) return;
       observed.add(el);
       observer.observe(el);
-    });
-  };
-  const queueScan = () => {
-    if (scanQueued) return;
-    scanQueued = true;
-    window.requestAnimationFrame(scanCards);
-  };
-  scanCards();
-  if ('MutationObserver' in window) {
-    new MutationObserver(queueScan).observe(document.body, { childList: true, subtree: true });
+    };
+    const scanLinks = (node) => {
+      if (node.nodeType !== 1) return;
+      if (node.hasAttribute('data-product-link')) visitLink(node);
+      if (node.childElementCount) node.querySelectorAll('[data-product-link]').forEach(visitLink);
+    };
+    scanLinks(document.body);
+    if ('MutationObserver' in window) {
+      new MutationObserver(changes => {
+        // Search reorders cards and updates counts often. Ignore plain text changes
+        // and scan only inserted/removed subtrees, not every product on the page.
+        for (const change of changes) {
+          change.removedNodes.forEach(scanLinks);
+          change.addedNodes.forEach(scanLinks);
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    }
   }
 
   /* ---------------------------------------------------------------- 點擊事件 */

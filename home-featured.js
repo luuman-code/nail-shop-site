@@ -2,9 +2,12 @@
    換批時先預載下一批圖片，再用交錯淡出／淡入與輕微上浮動畫，避免卡片突然跳換。 */
 (function () {
   function initCarousel(grid, pool) {
-  if (!grid || !pool) return;
+  if (!grid || !pool || !window.MellowTiles) return;
 
-  const cards = [...pool.querySelectorAll('.product-card-wrap')];
+  const cards = [...pool.querySelectorAll('.product-card-wrap, [data-card]')];
+  const asTile = (node) => node.dataset.card
+    ? window.MellowTiles.tile({sku:node.dataset.sku, ...JSON.parse(node.dataset.card)}, node.dataset.context || 'featured')
+    : node.cloneNode(true);
   if (!cards.length) return;
 
   const COUNT = Math.min(4, cards.length);
@@ -14,6 +17,7 @@
   let timer = 0;
   let preloadTimer = 0;
   let hovered = false;
+  let visible = !('IntersectionObserver' in window);
   let focused = false;
   let queued = null;
   let preloadPromise = Promise.resolve();
@@ -39,7 +43,7 @@
     for (let i = 0; i < 6 && cards.length > COUNT && signature(chosen) === previous; i += 1) {
       chosen = shuffle(cards).slice(0, COUNT);
     }
-    return chosen;
+    return chosen.map(asTile);
   };
 
   const imageOf = (card) => card.querySelector('.product-card__media img');
@@ -60,6 +64,9 @@
           const loader = new Image();
           loader.onload = finish;
           loader.onerror = finish;
+          loader.fetchPriority = 'low';
+          loader.sizes = img.sizes;
+          if (img.srcset) loader.srcset = img.srcset;
           loader.src = src;
           window.setTimeout(finish, 1600);
         });
@@ -69,7 +76,8 @@
   let current = signature([...grid.querySelectorAll('.product-card-wrap')]);
   const render = (list) => {
     current = signature(list);
-    grid.replaceChildren(...list.map((card) => card.cloneNode(true)));
+    grid.replaceChildren(...list);
+    window.MellowLibrary?.paintFavoriteButtons?.();
   };
 
   const canAnimate = () => !reduceMotion.matches && typeof Element.prototype.animate === 'function';
@@ -77,13 +85,13 @@
     const oldCards = [...grid.querySelectorAll('.product-card-wrap')];
     if (canAnimate() && oldCards.length) {
       oldCards.forEach((card) => {
-        card.style.willChange = 'transform, opacity, filter';
+        card.style.willChange = 'transform, opacity';
       });
       const out = oldCards.map((card, i) =>
         card.animate(
           [
-            { opacity: 1, transform: 'translateY(0) scale(1)', filter: 'blur(0px)' },
-            { opacity: 0, transform: 'translateY(-8px) scale(0.985)', filter: 'blur(2px)' },
+            { opacity: 1, transform: 'translateY(0) scale(1)' },
+            { opacity: 0, transform: 'translateY(-8px) scale(0.985)' },
           ],
           {
             duration: 240,
@@ -98,11 +106,11 @@
     render(list);
     if (canAnimate()) {
       [...grid.querySelectorAll('.product-card-wrap')].forEach((card, i) => {
-        card.style.willChange = 'transform, opacity, filter';
+        card.style.willChange = 'transform, opacity';
         const animation = card.animate(
           [
-            { opacity: 0, transform: 'translateY(14px) scale(0.985)', filter: 'blur(3px)' },
-            { opacity: 1, transform: 'translateY(0) scale(1)', filter: 'blur(0px)' },
+            { opacity: 0, transform: 'translateY(14px) scale(0.985)' },
+            { opacity: 1, transform: 'translateY(0) scale(1)' },
           ],
           {
             duration: 560,
@@ -126,10 +134,11 @@
     try {
       const list = queued || pick(current);
       await preloadPromise.catch(() => {});
+      if (document.hidden || !visible || hovered || focused) return;
       if (canAnimate()) await swap(list);
       else render(list);
     } finally {
-      queued = pick(current);
+      queued = null;
       swapping = false;
     }
   };
@@ -146,9 +155,10 @@
   };
   const schedule = () => {
     stop();
-    if (reduceMotion.matches || cards.length <= COUNT) return;
+    if (!visible || document.hidden || reduceMotion.matches || navigator.connection?.saveData || cards.length <= COUNT) return;
     preloadTimer = window.setTimeout(() => {
-      preloadPromise = preload(queued || pick(current));
+      queued ||= pick(current);
+      preloadPromise = preload(queued);
     }, Math.max(0, ROTATE_MS - PRELOAD_LEAD_MS));
     timer = window.setTimeout(async () => {
       await rotate();
@@ -156,8 +166,17 @@
     }, ROTATE_MS);
   };
 
-  render(pick(current));
-  queued = pick(current);
+  // Keep the four already served covers for the first view. Replacing them
+  // here fetches two batches before the shopper reaches the section.
+  // Rotation still draws from the full eligible pool once it is in view.
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(([item]) => {
+      visible = item.isIntersecting;
+      schedule();
+    });
+    observer.observe(grid);
+  }
+  document.addEventListener('visibilitychange', schedule);
   schedule();
 
   grid.addEventListener('mouseenter', () => {

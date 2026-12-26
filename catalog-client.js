@@ -4,17 +4,43 @@
 
   const catalogUrl = (cacheBust) => `/catalog.json${cacheBust ? `?ts=${Date.now()}` : ''}`;
 
-  async function fetchCatalog() {
-    const res = await fetch(catalogUrl(true), {
-      cache: 'no-store',
-      credentials: 'same-origin',
-      headers: { 'Cache-Control': 'no-cache' },
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data || !data.version || !Array.isArray(data.products)) {
-      throw new Error('無法讀取最新商品目錄');
+  async function versionChanged(version) {
+    if (!version) return true;
+    const controller = new AbortController();
+    const timer = global.setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch('/catalog-version.json?ts=' + Date.now(), {
+        cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+      });
+      // During rolling updates an older copy of the site may not have a marker.
+      if (!res.ok) return true;
+      const marker = await res.json();
+      return marker?.version !== version;
+    } catch {
+      return true;
+    } finally {
+      global.clearTimeout(timer);
     }
-    return data;
+  }
+
+  async function fetchCatalog() {
+    const controller = new AbortController();
+    const timer = global.setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(catalogUrl(true), {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.version || !Array.isArray(data.products)) {
+        throw new Error('無法讀取最新商品目錄');
+      }
+      return data;
+    } finally {
+      global.clearTimeout(timer);
+    }
   }
 
   /**
@@ -34,6 +60,7 @@
       lastCheck = Date.now();
       inFlight = true;
       try {
+        if (!await versionChanged(version) || stopped || document.hidden) return;
         const next = await fetchCatalog();
         if (!stopped && next.version !== version) {
           version = next.version;
@@ -51,10 +78,11 @@
       if (document.visibilityState === 'visible') check();
     };
     document.addEventListener('visibilitychange', onVisibility);
-    global.setTimeout(check, 1200);
+    const first = global.setTimeout(check, 2200);
 
     return () => {
       stopped = true;
+      global.clearTimeout(first);
       global.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };

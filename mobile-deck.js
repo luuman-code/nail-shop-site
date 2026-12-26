@@ -100,11 +100,11 @@
     return `${min ?? 0}-${max ?? 999999}`;
   };
   const looksLikePii = (value) => {
-    const text = String(value || '');
+    const text = String(value || '').normalize('NFKC');
     return (
       /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(text) ||
-      /(?<!\d)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
-      /(?<!\d)\d{9,}(?!\d)/.test(text)
+      /(?:^|\D)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
+      /(?:^|\D)\d{9,}(?!\d)/.test(text)
     );
   };
   const hasV2Conditions = (query) => {
@@ -135,6 +135,9 @@
   let cardImages = [];
   let cardImageIndex = 0;
   let cardImageSku = '';
+  let displayedCoupon = '';
+  const limitedData = () => navigator.connection?.saveData || /(^|-)2g/.test(navigator.connection?.effectiveType || '');
+  const slideSize = '(min-width: 720px) 420px, 92vw';
   let cardIncomingSku = '';
   let cardIncomingDirection = '';
   let incomingWarmTimer = 0;
@@ -161,7 +164,7 @@
   let impressionDone = false;
   let suppressClickUntil = 0;
   let lastSearchQuery = '';
-  let catalogRevalidator = null;
+  let flushCatalog = null;
   let v2SimilarCache = { key: '', rows: [] };
   const THEME_KEY = 'mellow_card_theme';
   let themeMode = 'auto';
@@ -286,9 +289,11 @@
     if (!catalog?.products || !catalog?.filters) return;
     const ready = catalog.products.filter((product) => product.cardReady);
     if (isV2 && searchData?.products) {
-      const searchProducts = new Map(
-        searchData.products.map((product) => [cleanSku(product.sku), product]),
-      );
+      const profiles = new Map(searchData.products.map(row => [cleanSku(row.sku), row]));
+      const searchProducts = new Map(ready.map(product => {
+        const sku = cleanSku(product.sku);
+        return [sku, { ...product, ...profiles.get(sku), shapes: product.nailShapeOptions }];
+      }));
       engine = window.MellowSearchEngine.createEngine({
         tagGroups: v2Taxonomy.groups || [],
         taxonomy: v2Taxonomy,
@@ -374,7 +379,7 @@
     const params = new URLSearchParams(location.search);
     const next = emptyState();
     if (isV2) {
-      next.q = params.get('q') || '';
+      next.q = (params.get('q') || '').slice(0,80);
       const q2 = params.get('q2');
       const aiRaw = params.get('ai');
       if (q2) {
@@ -449,7 +454,7 @@
       if (active) {
         params.set('qv', '2');
         if (state.q && !looksLikePii(state.q)) params.set('q', state.q);
-        if (state.aiInfo) {
+        if (state.aiInfo && !looksLikePii(JSON.stringify([state.aiInfo, state.query.text]))) {
           params.set('ai', JSON.stringify({
             version: 2,
             query: state.query,
@@ -457,9 +462,12 @@
             unresolved: state.aiInfo.unresolved || [],
           }));
         } else {
-          const query = JSON.parse(JSON.stringify(state.query));
+          const query = { ...state.query };
           if (looksLikePii(query.text)) query.text = '';
-          if (hasV2Conditions(query) || query.sort !== 'featured') params.set('q2', JSON.stringify(query));
+          const needsText = query.text !== (params.get('q') || '').trim();
+          if (hasV2Conditions({ ...query, text: needsText && query.text }) || query.sort !== 'featured') {
+            params.set('q2', JSON.stringify(query));
+          }
         }
       }
       if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
@@ -485,7 +493,7 @@
       return;
     }
     const params = new URLSearchParams();
-    if (state.q) params.set('q', state.q);
+    if (state.q && !looksLikePii(state.q)) params.set('q', state.q);
     if (state.category) params.set('category', state.category);
     if (state.shape) params.set('shape', state.shape);
     if (state.price) params.set('price', state.price);
@@ -627,7 +635,7 @@
     peekSku = pickRandomSku(excluded);
   }
 
-  function resetTimeline({ initial = false } = {}) {
+  function resetTimeline({ initial = false, restart = false } = {}) {
     filtered = getFiltered();
     const filteredSkus = new Set(filtered.map((entry) => entry.sku));
     if (!filtered.length) {
@@ -649,7 +657,7 @@
       } else {
         nextCurrent = filtered[0].sku;
       }
-    } else if (currentSku && filteredSkus.has(currentSku)) {
+    } else if (!restart && currentSku && filteredSkus.has(currentSku)) {
       nextCurrent = currentSku;
     } else {
       nextCurrent = filtered[0].sku;
@@ -857,8 +865,8 @@
     });
     coverCache.set(key, state);
     while (coverCache.size > COVER_CACHE_LIMIT) {
-      const oldest = coverCache.keys().next().value;
-      if (oldest === key || oldest === cardImageSku || oldest === cardIncomingSku) break;
+      const oldest = [...coverCache.keys()].find(k => k !== key && k !== cardImageSku && k !== cardIncomingSku);
+      if (!oldest) break;
       coverCache.delete(oldest);
     }
     return state.promise;
@@ -867,12 +875,13 @@
   function prefetchNearbyCovers() {
     if (!currentSku || isBoxEntry(currentSku)) return;
     const runId = (coverPrefetchRun += 1);
+    if (navigator.connection?.saveData || /(^|-)2g/.test(navigator.connection?.effectiveType || '')) return;
     const keys = [];
     keys.push(currentSku);
-    for (let index = timelineIndex + 1; index < timeline.length && keys.length < 4; index += 1) {
+    for (let index = timelineIndex + 1; index < timeline.length && keys.length < 2; index += 1) {
       if (!isBoxEntry(timeline[index])) keys.push(timeline[index]);
     }
-    if (peekSku && !isBoxEntry(peekSku) && keys.length < 4) keys.push(peekSku);
+    if (peekSku && !isBoxEntry(peekSku) && keys.length < 2 && !keys.includes(peekSku)) keys.push(peekSku);
     for (let index = timelineIndex - 1; index >= 0 && keys.length < 5; index -= 1) {
       if (!isBoxEntry(timeline[index])) keys.push(timeline[index]);
     }
@@ -888,35 +897,49 @@
     window.setTimeout(run, 0);
   }
 
-  function warmGalleryAssets(detail, limit = 3) {
-    const assets = (detail?.imageLarge?.length ? detail.imageLarge : detail?.images || []).slice(1, limit);
-    for (const src of assets) {
+  // Apply responsive hints before assigning src. During an album swipe only
+  // the current and adjacent images need to be decoded, even on WebKit.
+  function setPhotoSource(image, src, large) {
+    if (!src || image.hasAttribute('src')) return;
+    if (large && large !== src) {
+      image.sizes = slideSize;
+      image.srcset = src + ' 800w, ' + large + ' 1600w';
+    }
+    image.src = src;
+  }
+
+  function warmGalleryAssets(detail, limit = 2) {
+    if (limitedData()) return;
+    for (let i = 1; i < Math.min(limit, detail?.images?.length || 0); i++) {
+      const src = detail.images[i];
       if (!src || warmedAssets.has(src)) continue;
       warmedAssets.add(src);
-      if (warmedAssets.size > 48) {
-        const oldest = warmedAssets.values().next().value;
-        if (oldest) warmedAssets.delete(oldest);
-      }
+      if (warmedAssets.size > 32) warmedAssets.delete(warmedAssets.values().next().value);
       const image = new Image();
       image.decoding = 'async';
-      try {
-        image.fetchPriority = 'low';
-      } catch {
-        /* ignore */
-      }
-      image.src = src;
-      if (typeof image.decode === 'function') image.decode().catch(() => {});
+      image.fetchPriority = 'low';
+      setPhotoSource(image, src, detail.imageLarge?.[i]);
+      image.decode?.().catch(() => {});
+    }
+  }
+
+  function loadNearbyPhotos(index) {
+    const images = cardMain?.querySelectorAll('[data-card-track] .mcard-card__image');
+    if (!images) return;
+    const radius = limitedData() ? 0 : 1;
+    for (let i = Math.max(0, index - radius); i <= index + radius; i++) {
+      const img = images[i];
+      if (img) setPhotoSource(img, img.dataset.src, img.dataset.large);
     }
   }
 
   function cardImageElement(product, entry, index) {
     const attrs = {
       class: 'mcard-card__image',
-      src: entry.image,
       'data-src': entry.image,
       'data-large': entry.large || '',
       alt: entry.alt || product.name,
-      loading: index < 3 ? 'eager' : 'lazy',
+      loading: 'eager',
       decoding: 'async',
       fetchpriority: index === 0 ? 'high' : 'auto',
       onerror: (event) => {
@@ -934,11 +957,9 @@
         }
       },
     };
-    if (entry.large && entry.large !== entry.image) {
-      attrs.srcset = `${entry.image} 800w, ${entry.large} 1600w`;
-      attrs.sizes = '(min-width: 720px) 420px, 92vw';
-    }
-    return h('img', attrs);
+    const image = h('img', attrs);
+    if (index === 0 || (index === 1 && !limitedData())) setPhotoSource(image, entry.image, entry.large);
+    return image;
   }
 
   function buildCardChildren(product, { interactive, images, imageIndex, imageCount }) {
@@ -946,6 +967,7 @@
     const favorite = favoriteState(sku);
     const soldOut = product.availability === 'sold_out' || !product.sellable;
     const coupon = couponForSku(sku);
+    if (interactive) displayedCoupon = JSON.stringify(coupon || null);
     const finalCents = coupon ? coupon.finalPriceTwdCents : Math.round(product.priceTwd * 100);
     const listCents = coupon ? coupon.listPriceTwdCents : Math.round(product.priceTwd * 100);
     const favoriteButton = h(
@@ -1426,6 +1448,7 @@
   }
 
   function renderState() {
+    if (flushCatalog && !isBoxEntry(currentSku)) window.requestAnimationFrame(flushCatalog);
     if (!initialized) return;
     if (isBoxEntry(currentSku)) {
       if (cardEmpty) cardEmpty.hidden = true;
@@ -1794,7 +1817,8 @@
   function applyPrefetchedDetail(sku, detail) {
     if (!detail?.images?.length) return;
     const key = cleanSku(sku);
-    warmGalleryAssets(detail, detail.images.length);
+    // One more photo allows immediate swiping after a card change.
+    if (key === cleanSku(incomingCandidate('right'))) warmGalleryAssets(detail, 2);
     if (cardIncomingSku === key && cardIncoming?.hidden) {
       const entry = bySku.get(key);
       if (entry) {
@@ -1914,6 +1938,7 @@
       return;
     }
     cardImageIndex = nextIndex;
+    loadNearbyPhotos(nextIndex);
     resetImageTrack();
     track('gallery_view', { sku, index: cardImageIndex, context: 'mobile_card' });
   }
@@ -2424,6 +2449,7 @@
     const key = cleanSku(sku);
     if (detailCache.has(key)) return detailCache.get(key);
     if (detailPromises.has(key)) return detailPromises.get(key);
+    const version = catalog.version;
     const promise = (async () => {
       const url = `/catalog/${encodeURIComponent(key)}.json${catalog.version ? `?v=${encodeURIComponent(catalog.version)}` : ''}`;
       const res = await fetch(url, {
@@ -2433,6 +2459,7 @@
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error('商品資料暫時無法讀取');
+      if (catalog.version !== version) throw new Error('商品資料已更新，請再試一次');
       detailCache.set(key, data);
       return data;
     })();
@@ -2440,7 +2467,7 @@
     try {
       return await promise;
     } finally {
-      detailPromises.delete(key);
+      if (detailPromises.get(key) === promise) detailPromises.delete(key);
     }
   }
 
@@ -2629,6 +2656,7 @@
       if (secondarySection) secondarySection.hidden = true;
       const tagSection = $('cardV2TagSection');
       if (tagSection) tagSection.hidden = false;
+      category?.closest('.mcard-grid4')?.classList.add('is-v2');
       const footerClear = $('cardSearchClear');
       if (footerClear) footerClear.hidden = true;
       const shape = $('cardSearchShape');
@@ -2870,6 +2898,10 @@
     const eng = window.MellowEngagement;
     const button = $('cardRestockSubmit');
     const message = $('cardRestockMessage');
+    if (looksLikePii(state.q) || looksLikePii(state.query.text)) {
+      if (message) message.textContent = '請先移除關鍵字中的電話或 Email。';
+      return;
+    }
     if (!eng?.enabled || !eng?.visitorId) {
       if (message) message.textContent = '目前無法取得訪客識別，請重新整理頁面後再試。';
       return;
@@ -3177,17 +3209,8 @@
     const grid = $('cardTagPickerGrid');
     if (!grid) return;
     if (!grid.childElementCount) buildV2TagPicker();
-    const counts = new Map();
-    const countFor = (facetId, tagId) => {
-      const key = `${facetId}:${tagId}`;
-      if (counts.has(key)) return counts.get(key);
-      const query = JSON.parse(JSON.stringify(searchDraft.query));
-      const tags = query.facets[facetId].tags;
-      if (!tags.includes(tagId)) tags.push(tagId);
-      const count = v2SearchCount(query);
-      counts.set(key, count);
-      return count;
-    };
+    const counts = cardActiveFacetId ? engine.facetCountsV2(entries, searchDraft.query, cardActiveFacetId) : null;
+    const countFor = (_, id) => counts?.get(id) || 0;
     grid.querySelectorAll('[data-open-facet]').forEach((button) => {
       const facetId = button.dataset.openFacet;
       const spec = searchDraft.query.facets[facetId];
@@ -3292,7 +3315,8 @@
   function renderSearchSelected() {
     const box = $('cardSearchSelected');
     if (!box || !searchDraft) return;
-    const chips = buildChips(searchDraft);
+    const chips = buildChips(searchDraft).filter(chip =>
+      chip.kind !== 'v2-text' || !window.MellowStyleHints || engine.parsePhrase(searchDraft.query.text).labels.length < 2);
     box.hidden = chips.length === 0;
     box.replaceChildren(
       ...chips.map((chip) =>
@@ -3319,8 +3343,9 @@
     const count = isV2
       ? engine.searchV2(entries, searchDraft.query).length
       : entries.filter((entry) => engine.matchesState(entry, searchDraft)).length;
+    if (isV2) window.MellowStyleHints?.paint($('cardSuggestions'), $('cardSearchQ'), engine, searchDraft.query, entries, count);
     const apply = $('cardSearchApply');
-    if (apply) apply.textContent = count ? `套用條件（${count} 款）` : '套用條件';
+    if (apply) apply.textContent = count ? `套用條件（${count} 款）` : '沒有符合款式 · 看調整建議';
     const result = $('cardSearchResult');
     if (result) result.textContent = `找到 ${count} 款`;
   }
@@ -3381,7 +3406,8 @@
 
   function bindSearch() {
     const q = $('cardSearchQ');
-    q?.addEventListener('input', onSearchInput);
+    q?.addEventListener('input', event => { if (!event.isComposing) onSearchInput(); });
+    q?.addEventListener('compositionend', () => { if (q.value !== searchDraft?.q) onSearchInput(); });
     $('cardFacetDialog')?.addEventListener('click', (event) => {
       if (event.target === $('cardFacetDialog') || event.target.closest('[data-card-facet-close]')) {
         closeDialog($('cardFacetDialog'));
@@ -3399,6 +3425,7 @@
         searchDraft.query.hard.shapeIds = event.currentTarget.value ? [event.currentTarget.value] : [];
         searchDraft.aiInfo = null;
         searchDraft.showSimilar = false;
+        renderSearchTags();
         renderSearchPreview();
       });
       $('cardSearchPrice')?.addEventListener('change', (event) => {
@@ -3410,6 +3437,7 @@
         searchDraft.query.hard.priceMax = Number.isFinite(max) ? max : null;
         searchDraft.aiInfo = null;
         searchDraft.showSimilar = false;
+        renderSearchTags();
         renderSearchPreview();
       });
       $('cardSearchSort')?.addEventListener('change', (event) => {
@@ -3417,6 +3445,7 @@
         searchDraft.query.sort = event.currentTarget.value;
         searchDraft.aiInfo = null;
         searchDraft.showSimilar = false;
+        renderSearchTags();
         renderSearchPreview();
       });
       $('cardSearchClear')?.addEventListener('click', clearSearchDraft);
@@ -3463,7 +3492,7 @@
   }
 
   function trackSearchEvents(previous, next, results) {
-    if (next.q && next.q !== previous.q) {
+    if (next.q && next.q !== previous.q && !looksLikePii(next.q)) {
       track('search_submit', { query: next.q });
       track('search', { query: next.q, results });
     }
@@ -3499,7 +3528,9 @@
     if (!isV2 && !searchDraft.ai) parseDraftInput();
     const previous = cloneState(state);
     state = cloneState(searchDraft);
-    resetTimeline();
+    const restart = isV2 ? JSON.stringify(previous.query) !== JSON.stringify(state.query)
+      : previous.q !== state.q || previous.sort !== state.sort;
+    resetTimeline({ restart });
     renderState();
     closeDialog($('cardSearch'));
     const results = filtered.length;
@@ -3525,7 +3556,7 @@
     }
     paintAi();
     refreshAiQuota();
-    window.setTimeout(() => $('cardSearchQ')?.focus(), 80);
+    if (entryPoint === 'search') $('cardSearchQ')?.focus({preventScroll:true});
   }
 
   function clearAllFilters() {
@@ -3547,7 +3578,7 @@
       if (aiQuota.reason === 'global') return '今日 AI 搜尋總量已滿';
       return '今天的 2 次 AI 搜尋已用完';
     }
-    return `AI 幫我找・今天還剩 ${Math.max(0, Number(aiQuota.remaining) || 0)}/${aiQuota.limit || 2}`;
+    return '描述想搭配的穿著或場合。';
   }
 
   function paintAi() {
@@ -3563,7 +3594,7 @@
     if (quota) {
       quota.textContent = engaged
         ? aiQuota && Number.isFinite(Number(aiQuota.remaining))
-          ? `${Math.max(0, Number(aiQuota.remaining))}/${aiQuota.limit || 2}`
+          ? `今天還剩 ${Math.max(0, Number(aiQuota.remaining))}/${aiQuota.limit || 2} 次`
           : '—'
         : '僅正式商店提供';
     }
@@ -3719,6 +3750,15 @@
       }
       return;
     }
+    if (looksLikePii(query)) {
+      if (resultEl) {
+        resultEl.hidden = false;
+        resultEl.textContent = '請移除電話或 Email，再用款式、顏色或預算搜尋。';
+      }
+      return;
+    }
+    const submittedDraft = searchDraft;
+    const signature = JSON.stringify(searchDraft);
     aiLoading = true;
     paintAi();
     track('ai_search_start', {
@@ -3737,9 +3777,9 @@
       raw = await res.text();
     } catch {
       track('ai_search_failure', { query, errorType: 'network' });
-      if (resultEl) {
+      if (resultEl && submittedDraft === searchDraft && JSON.stringify(searchDraft) === signature) {
         resultEl.hidden = false;
-        resultEl.textContent = 'AI 搜尋連線失敗，請稍後再試。';
+        resultEl.textContent = 'AI 搜尋連線失敗，可繼續使用一般搜尋。';
       }
       aiLoading = false;
       paintAi();
@@ -3754,6 +3794,11 @@
     if (data.usage) {
       aiQuota = { ...data.usage, available: true };
       scheduleAiReset(data.usage.resetAt);
+    }
+    if (submittedDraft !== searchDraft || !$('cardSearch').open || JSON.stringify(searchDraft) !== signature) {
+      aiLoading = false;
+      paintAi();
+      return;
     }
     if (!res.ok) {
       track('ai_search_failure', {
@@ -3799,7 +3844,6 @@
   function applyCatalogUpdate(next) {
     if (!next?.version || next.version === catalog.version) return;
     const oldCurrent = currentSku;
-    const oldTimeline = timeline;
     const oldIndex = timelineIndex;
     catalog = next;
     buildEngine();
@@ -3812,33 +3856,16 @@
       state.derived.shape = false;
     }
     filtered = getFiltered();
-    const valid = new Set(filtered.map((entry) => entry.sku));
-    const nextTimeline = oldTimeline.filter((sku) => valid.has(sku));
-    let nextIndex = 0;
-    if (nextTimeline.length) {
-      const oldPos = oldTimeline.indexOf(oldCurrent);
-      nextIndex = oldCurrent && valid.has(oldCurrent)
-        ? Math.max(0, nextTimeline.indexOf(oldCurrent))
-        : Math.min(Math.max(0, oldPos), nextTimeline.length - 1);
-      currentSku = nextTimeline[nextIndex];
-    } else if (filtered.length) {
-      currentSku = filtered[0].sku;
-      nextTimeline.push(currentSku);
-      nextIndex = 0;
-    } else {
-      currentSku = '';
-    }
-    timeline = nextTimeline;
-    timelineIndex = nextIndex;
+    // Rebuild from the new result set so newly published styles and updated
+    // sort order are visible. Keep the current product as the scroll anchor.
+    timeline = filtered.map(entry => entry.sku);
+    const anchor = timeline.indexOf(oldCurrent);
+    timelineIndex = anchor >= 0 ? anchor : Math.max(0, Math.min(oldIndex, timeline.length - 1));
+    currentSku = timeline[timelineIndex] || '';
     detailCache.clear();
     detailPromises.clear();
     populateSearchOptions();
     computePeek();
-    if (isAnyDialogOpen()) {
-      closeDialog($('cardDetails'));
-      closeDialog($('cardGallery'));
-      if ($('cardSearch')?.open) closeDialog($('cardSearch'));
-    }
     initialized = true;
     impressionDone = false;
     renderState();
@@ -3847,9 +3874,28 @@
 
   function setupCatalogRevalidation() {
     if (!window.MellowCatalogClient) return;
-    catalogRevalidator = window.MellowCatalogClient.startRevalidation({
+    let pending = null;
+    let retry = 0;
+    function flush() {
+      if (!pending || document.hidden || isAnyDialogOpen()) return;
+      window.clearTimeout(retry);
+      if (isBoxEntry(currentSku)) return;
+      if (drag || animating) {
+        retry = window.setTimeout(flush, 750);
+        return;
+      }
+      const next = pending;
+      pending = null;
+      applyCatalogUpdate(next);
+    }
+    // Native dialog close doesn't bubble. Never discard the user's search,
+    // variant choice or photo zoom in order to refresh a catalog.
+    document.addEventListener('close', flush, true);
+    document.addEventListener('visibilitychange', flush);
+    flushCatalog = flush;
+    window.MellowCatalogClient.startRevalidation({
       initialVersion: catalog.version,
-      onUpdate: applyCatalogUpdate,
+      onUpdate(next) { pending = next; flush(); },
     });
   }
 
@@ -4008,8 +4054,14 @@
   function bindCouponState() {
     document.addEventListener('mellow:coupons', () => {
       if (!initialized) return;
-      if (!isBoxEntry(currentSku) && currentProduct() && !animating && !drag) {
-        renderCard(currentProduct());
+      if (!isBoxEntry(currentSku) && currentProduct() && !animating && !drag && !imageDrag) {
+        if (displayedCoupon !== JSON.stringify(couponForSku(currentSku) || null)) {
+          const index = cardImageIndex;
+          renderCard(currentProduct());
+          cardImageIndex = clamp(index, 0, cardImages.length - 1);
+          loadNearbyPhotos(cardImageIndex);
+          resetImageTrack();
+        }
       } else if (isBoxEntry(currentSku) && cardIncoming?.hidden && !drag) {
         invalidateHiddenIncoming();
         scheduleIncomingWarm();

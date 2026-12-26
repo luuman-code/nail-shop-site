@@ -12,19 +12,26 @@
   const cleanSku = (sku) => String(sku || '').trim().toUpperCase();
   const nowMs = () => Date.now();
   async function requestState() {
-    const res = await fetch(`${apiBase}/api/public/coupons/state`, {
-      credentials: 'include',
-      headers: { 'X-Warehouse': '1' },
-      cache: 'no-store',
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const error = new Error(data.error || `優惠讀取失敗（${res.status}）`);
-      error.status = res.status;
-      error.code = data.code || '';
-      throw error;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(`${apiBase}/api/public/coupons/state`, {
+        credentials: 'include',
+        headers: { 'X-Warehouse': '1' },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok === false || !data) {
+        const error = new Error(data?.error || `優惠讀取失敗（${res.status}）`);
+        error.status = res.status;
+        error.code = data?.code || '';
+        throw error;
+      }
+      return data;
+    } finally {
+      clearTimeout(timeout);
     }
-    return data;
   }
 
   async function refresh() {

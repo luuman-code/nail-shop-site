@@ -18,7 +18,13 @@
     ['说', '說'], ['么', '麼'], ['样', '樣'], ['种', '種'], ['满', '滿'], ['欢', '歡'], ['双', '雙'],
     ['边', '邊'], ['带', '帶'], ['体', '體'], ['软', '軟'], ['浅', '淺'], ['深', '深'], ['浓', '濃'],
     ['淡', '淡'], ['叠', '疊'], ['绘', '繪'], ['饰', '飾'], ['装', '裝'], ['感', '感'], ['觉', '覺'],
-    ['内', '內'], ['块', '塊'], ['两', '兩'], ['只', '只'],
+    ['圆', '圓'], ['椭', '橢'], ['预', '預'], ['雾', '霧'], ['办', '辦'], ['属', '屬'], ['礼', '禮'],
+    ['树', '樹'], ['黄', '黃'], ['纯', '純'], ['帮', '幫'], ['内', '內'], ['块', '塊'], ['两', '兩'],
+    ['开', '開'], ['无', '無'], ['号', '號'], ['码', '碼'], ['场', '場'], ['艺', '藝'], ['确', '確'],
+    ['认', '認'], ['项', '項'], ['筛', '篩'], ['选', '選'], ['经', '經'], ['链', '鏈'], ['钉', '釘'],
+    ['调', '調'], ['镭', '鐳'], ['灵', '靈'], ['苹', '蘋'], ['铆', '鉚'], ['键', '鍵'], ['顶', '頂'],
+    ['热', '熱'], ['闺', '閨'], ['肤', '膚'], ['币', '幣'], ['须', '須'], ['乐', '樂'], ['寻', '尋'],
+    ['臺', '台'], ['编', '編'], ['货', '貨'], ['购', '購'], ['状', '狀'], ['亲', '親'],
   ]);
 
   const normalizeText = (value) =>
@@ -129,7 +135,11 @@
       addAlias(tag.label, tag.id);
       for (const alias of tag.aliases) addAlias(alias, tag.id);
     }
-    for (const [term, ids] of Object.entries(raw.synonyms || {})) addAlias(term, ids);
+    if (Array.isArray(raw.synonyms)) {
+      for (const {term, tagIds} of raw.synonyms) addAlias(term, tagIds);
+    } else {
+      for (const [term, ids] of Object.entries(raw.synonyms || {})) addAlias(term, ids);
+    }
     for (const family of families) {
       addAlias(family.id, family.id);
       addAlias(family.label, family.id);
@@ -232,8 +242,8 @@
   };
 
   const SORT_PATTERNS = [
-    ['price-asc', /(?:價格|價錢)?(?:由低到高|低到高|由便宜到貴|便宜到貴|最便宜|低至高)/g],
-    ['price-desc', /(?:價格|價錢)?(?:由高到低|高到低|由貴到便宜|貴到便宜|最貴|高至低)/g],
+    ['price-asc', /(?:價格|價錢)?(?:由低到高|由低至高|低到高|由便宜到貴|便宜到貴|最便宜|低至高)/g],
+    ['price-desc', /(?:價格|價錢)?(?:由高到低|由高至低|高到低|由貴到便宜|貴到便宜|最貴|高至低)/g],
     ['name', /(?:依|按)?名稱(?:排序)?/g],
     ['featured', /(?:推薦|精選)(?:排序|順序)?/g],
   ];
@@ -245,6 +255,197 @@
       .map((item) => item.trim())
       .filter(Boolean);
   };
+
+  // V2 keeps free text separate from explicit controls. Compile once per phrase,
+  // so restoring a link, counting a facet and searching the deck agree.
+  function createPhraseParser(taxonomy, products) {
+    if (!taxonomy) return () => null;
+    const words = new Map();
+    const remember = (word, token) => {
+      const key = normalizeText(word);
+      if (key) words.set(key, { ...token, key });
+    };
+    const names = new Set(products.map((row) => normalizeText(row.name)).filter(Boolean));
+    for (const [key, ids] of taxonomy.aliases) {
+      if (taxonomy.activeById.has(key) || taxonomy.familyById.has(key)) continue;
+      const tags = [...new Set(ids.flatMap(taxonomy.expandTagId))];
+      if (tags.length) remember(key, { kind: 'tag', ids: tags });
+    }
+    // Exact labels and their declared aliases take priority over broad synonyms.
+    for (const tag of taxonomy.activeById.values()) {
+      for (const key of [tag.label, ...tag.aliases]) remember(key, { kind: 'tag', ids: [tag.id], term:normalizeText(tag.label) });
+    }
+    for (const [key, label] of Object.entries({
+      鑽: '水鑽', 鑽飾: '水鑽', 貼鑽: '水鑽', 帶鑽: '水鑽', 花花: '花朵', 花卉: '花朵',
+      圓點: '點點', 波卡圓點: '點點', 格子: '格紋', 磁吸: '貓眼', 貓眼膠: '貓眼',
+      法式邊: '法式', 啞光: '霧面', 霧感: '霧面', 婚宴: '婚禮', 辦公: '上班',
+      通勤款: '上班', 甜妹: '甜美', 裸膚: '裸色', 咖啡: '棕色', 粉紅色: '粉紅',
+      素色: '純色', 辦公室: '上班', 大紅色: '紅色', 大紅: '紅色',
+      顯白: '', 顯瘦: '', 金魚: '', 玫瑰金: '', 腮紅: '',
+    })) {
+      const target = words.get(label);
+      if (target) remember(key, target);
+      else if (!label && !words.has(key)) remember(key, { kind: 'word' });
+    }
+    const shapes = (taxonomy.raw.shapes || []).filter(row => row.status !== 'deprecated' && row.id !== 'shape-unknown');
+    const shapeGroup = (labels, test) => {
+      const ids = shapes.filter(s => test.test(s.label)).map(s => s.id);
+      if (ids.length) for (const label of labels) remember(label, { kind: 'shape', ids });
+    };
+    shapeGroup(['短甲', '短款', '短版', '短指甲', '短的', '短版甲', '小短甲', '短一點', '短'], /短|豆豆/);
+    shapeGroup(['長甲', '長款', '長版', '長一點', '太長', '長'], /長/);
+    shapeGroup(['中長度', '中款', '中甲'], /中/);
+    shapeGroup(['方甲', '方形', '方型'], /方/);
+    shapeGroup(['短方', '短方甲'], /短方/);
+    shapeGroup(['短方圓', '短方圓甲', '方圓', '方圓甲', '方圓短'], /方圓/);
+    shapeGroup(['中方', '中方甲'], /中方/);
+    shapeGroup(['豆豆', '豆豆款'], /豆豆/);
+    shapeGroup(['橢圓', '橢圓形', '橢圓甲'], /橢圓/);
+    shapeGroup(['圓甲', '圓形'], /圓|豆豆/);
+    shapeGroup(['梯形', '梯型'], /梯/);
+    shapeGroup(['尖甲', '尖形'], /尖/);
+    shapeGroup(['杏仁', '杏仁形'], /杏仁/);
+    for (const shape of shapes) {
+      for (const label of [shape.label, ...(shape.aliases || [])]) {
+        remember(label, { kind: 'shape', ids: [shape.id] });
+        if (!label.endsWith('甲')) remember(label+'甲', { kind: 'shape', ids: [shape.id] });
+      }
+    }
+    for (const size of ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL']) {
+      for (const suffix of ['', '號', '碼']) remember(size + suffix, { kind: 'size', size, label:size+'號' });
+    }
+    // Keep 花朵 (a decoration) distinct from 太花俏 (a style preference).
+    const ornate = words.get('華麗');
+    if (ornate) {
+      for (const key of ['太花', '太花俏', '太花哨', '花俏', '花哨']) remember(key, { ...ornate, label:'華麗' });
+    }
+    // A degree word between 不要 and the noun must never consume the negation.
+    // The longest matches (e.g. 不喜歡, 太長, 太花) still take precedence.
+    for (const key of ['想買', '購買', '買', '喜歡', '長度', '形狀', '太多', '太過', '太', '過於']) {
+      if (!words.has(key)) remember(key, { kind:'skip' });
+    }
+    for (const key of [...STOPWORDS, '請問', '請幫我', '幫我', '幫忙', '請', '想看', '可不可以', '有沒有', '就是', '也', '有無', '造型', '系列', '甲片', '穿戴美甲', '甲型', '色調', '穿戴', '能戴', '戴', '尺寸', '尺碼', '碼數', '號碼', '編號', 'sku', '貨號', '手工', '手作', '純手工', '還有', '兩種', '都', '之間', '價錢', '在', '偏', '大概']) {
+      if (key === '日常搭配' || key === '氣質感') continue;
+      if (!words.has(key)) remember(key, { kind: 'skip' });
+    }
+    for (const key of ['跟', '和', '與', '及', '以及', '也']) remember(key, { kind:'and' });
+    for (const key of ['或','或是','或者','還是','or']) remember(key, { kind: 'or' });
+    for (const key of ['不要','不想要','不喜歡','不含','不帶','排除','避免','沒有','無','去掉','不想','不需要','不加','不要有']) remember(key, { kind: 'not' });
+    const lookup = new Map();
+    for (const token of [...words.values()].sort((a,b)=>b.key.length-a.key.length)) {
+      if (!lookup.has(token.key[0])) lookup.set(token.key[0], []);
+      lookup.get(token.key[0]).push(token);
+    }
+    const tokenize = (text) => {
+      const result = [];
+      let unknown = '';
+      const flush = () => {
+        if (unknown) result.push({ kind: 'word', key: unknown });
+        unknown = '';
+      };
+      for (let i=0;i<text.length;) {
+        if (/\s/.test(text[i])) { flush(); i++; continue; }
+        const token = lookup.get(text[i])?.find(t => {
+          if (!text.startsWith(t.key, i)) return false;
+          if (t.kind !== 'size' && t.key !== 'or') return true;
+          return !/[a-z0-9]/.test(text[i-1] || '') && !/[a-z0-9]/.test(text[i+t.key.length] || '');
+        });
+        if (token) {
+          flush();
+          if (token.kind !== 'skip') result.push(token);
+          i += token.key.length;
+        } else unknown += text[i++];
+      }
+      flush();
+      return result;
+    };
+    let lastText, lastPlan;
+    return (raw) => {
+      if (raw === lastText) return lastPlan;
+      const full = normalizeText(raw);
+      const plan = { groups: [], exclude: [], prices: [], sort: '', sku: '', name: '', labels: [] };
+      lastText = raw;
+      lastPlan = plan;
+      if (!full) return plan;
+      if (names.has(full)) { plan.name = full; return plan; }
+      const source = String(raw).normalize('NFKC').replace(/[~～–—〜]/g, '-').replace(/[、/]/g, ' 或 ');
+      const currency = /(?:nt\s*\$|ntd|nt(?=\s*\d)|twd|新?[台臺]幣|\$)/gi;
+      let text = normalizeText(source.replace(currency, ' '))
+        .replace(/預算\s*(?:大概|大約|約|是|在)\s*(?=[\d一二兩三四五六七八九])/g, '預算');
+      // A Taiwanese conversational amount such as 兩百五 means 250, not 205.
+      const digit = ch => ch === '兩' ? 2 : '零一二三四五六七八九'.indexOf(ch);
+      const chineseAmount = /^[一二兩三四五六七八九]百/.test(text);
+      text = text.replace(/([一二兩三四五六七八九])百(?:零([一二三四五六七八九])|([一二三四五六七八九])?十([一二三四五六七八九])?|([一二三四五六七八九]))?(?=\s*(?:元|塊|以|內|有找|左右|上下|到|至|-|$))/g,
+        (match, h, units, tens, ones, shorthand) => {
+          const hundreds = digit(h)*100;
+          if (units) return String(hundreds + digit(units));
+          if (shorthand) return String(hundreds + digit(shorthand)*10);
+          if (match.includes('十')) return String(hundreds + digit(tens || '一')*10 + digit(ones || '零'));
+          return String(hundreds);
+        });
+      if (chineseAmount && /^\d+$/.test(text)) text += '元';
+      if (/^\d{1,6}\s*號$/.test(text)) text = text.replace(/\s*號$/, '');
+      text = text.replace(/(?:\bns|\bsku|編號|貨號|#)[\s_#-]*(\d{1,6})\b/i, (_, n) => {
+        plan.sku = 'ns-' + n.padStart(3,'0');
+        plan.labels.push(plan.sku.toUpperCase());
+        return ' ';
+      });
+      if (currency.test(source)) text = text.replace(/(^|\s)(\d{1,6})(?=\s|$)/g, '$1$2元');
+      if (/^\d{1,6}$/.test(text.trim()) && !plan.sku) {
+        plan.sku = 'ns-' + text.trim().padStart(3,'0');
+        plan.labels.push(plan.sku.toUpperCase());
+        return plan;
+      }
+      const price = (min, max) => {
+        plan.prices.push({ min, max });
+        plan.labels.push(min === max ? min+'元' : min == null ? 'NT$'+max+' 以下' : max == null ? 'NT$'+min+' 以上' : 'NT$'+min+'–'+max);
+        return ' ';
+      };
+      text = text
+        .replace(/(?:預算)?\s*(\d{1,6})\s*(?:元|塊)?\s*(?:-|到|至)\s*(\d{1,6})\s*(?:元|塊)?/g,
+          (_, a,b) => price(Math.min(+a,+b), Math.max(+a,+b)))
+        .replace(/(不超過|最多|低於|不到|小於|高於|大於|超過|至少|<=|>=|<|>|≤|≥)\s*(\d{1,6})\s*(?:元|塊)?/g,
+          (_, op,n) => /^(高於|大於|超過|至少|>=|>|≥)$/.test(op) ? price(+n+Number(/^(高於|大於|超過|>)$/.test(op)),null) : price(null,+n-Number(/^(低於|不到|小於|<)$/.test(op))))
+        .replace(/(\d{1,6})\s*(?:元|塊)?\s*(以下|以內|內|有找|以上|起)/g,
+          (_, n,op) => /以上|起/.test(op) ? price(+n,null) : price(null,+n-Number(op==='有找')))
+        .replace(/(?:預算)?\s*(\d{1,6})\s*(?:元|塊)?\s*(?:左右|上下)/g, (_, n) => {
+          plan.approximate = true;
+          const delta = Math.floor(+n / 10);
+          return price(+n - delta, +n + delta);
+        })
+        .replace(/預算\s*(\d{1,6})\s*(?:元|塊)?/g, (_, n) => price(null,+n))
+        .replace(/(\d{1,6})\s*(?:元|塊)/g, (_, n) => price(+n,+n));
+      for (const [key, pattern] of SORT_PATTERNS) {
+        text = text.replace(pattern, () => { if (!plan.sort) plan.sort=key; return ' '; });
+      }
+      // Subjective affordability has no universal price ceiling. Sort by the
+      // lowest price without removing products or overriding explicit order.
+      text = text.replace(/平價|價格親民|便宜一點|便宜點|便宜些/g, () => {
+        if (!plan.sort || plan.sort === 'featured') plan.sort='price-asc';
+        return ' ';
+      });
+      if (plan.sort === 'price-asc') plan.labels.push('價格低到高');
+      if (plan.sort === 'price-desc') plan.labels.push('價格高到低');
+      let negate = false, join = false, excludedLast = false;
+      for (const token of tokenize(text)) {
+        if (token.kind==='not') { negate=true; continue; }
+        if (token.kind==='or' || token.kind==='and') {
+          if (excludedLast) negate = true;
+          else if (token.kind==='or') join = true;
+          continue;
+        }
+        if (negate) plan.exclude.push(token);
+        else if (join && plan.groups.length) plan.groups[plan.groups.length-1].push(token);
+        else plan.groups.push([token]);
+        excludedLast = negate;
+        negate = false;
+        join = false;
+      }
+      for (const group of plan.groups) plan.labels.push(group.map(t => t.label || t.key).join(' 或 '));
+      for (const token of plan.exclude) plan.labels.push('排除'+(token.label || token.key));
+      return plan;
+    };
+  }
 
   function createEngine(options = {}) {
     const tagGroups = Array.isArray(options.tagGroups) ? options.tagGroups : [];
@@ -543,8 +744,12 @@
       ]) {
         for (const label of Array.isArray(labels) ? labels : []) {
           const ids = taxonomy.resolveTagIds(label, { families: false });
-          if (ids.length !== 1 || !taxonomy.activeById.has(ids[0])) continue;
-          const tag = taxonomy.activeById.get(ids[0]);
+          // A saved tag label (e.g. 大地色) may also be a broad search synonym.
+          // Preserve its exact identity without treating an ambiguous alias as a tag.
+          const matches = ids.map(id => taxonomy.activeById.get(id)).filter(Boolean);
+          const exact = matches.filter(tag => tag.label === label);
+          const tag = exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : null;
+          if (!tag) continue;
           if (out.some((item) => item.tagId === tag.id)) continue;
           if (level === 'primary') ranks.set(tag.facet, (ranks.get(tag.facet) || 0) + 1);
           out.push({
@@ -642,7 +847,7 @@
         hard: { categoryIds, shapeIds, priceMin, priceMax },
         facets,
         exclude,
-        text: String(raw.text || '').trim(),
+        text: String(raw.text || '').trim().slice(0, 80),
         sort,
       };
     };
@@ -656,31 +861,31 @@
       return true;
     };
 
-    // V2 的關鍵字欄位沒有另外的 primary/secondary 層；文字解析出的標籤必須真的參與比對。
-    // 標籤以 entry.tags（approved profile 派生）比對，因此搭配色、次要圖案也能被關鍵字找到。
-    const matchesV2Text = (entry, rawText) => {
-      const parsed = queryFor(rawText);
-      if (!parsed) return true;
-      return parsed.clauses.some((clause) => {
-        if (
-          clause.concepts.some(
-            (group) => !group.some((tag) => entry.tags.has(tag)),
-          )
-        ) {
-          return false;
-        }
-        for (const tag of clause.primaryTags) {
-          if (!entry.tags.has(tag)) return false;
-        }
-        for (const tag of clause.secondaryTags) {
-          if (!entry.tags.has(tag)) return false;
-        }
-        if (clause.textTerms.some((term) => !entry.text.includes(term))) return false;
-        if (clause.minPrice != null && entry.price < clause.minPrice) return false;
-        if (clause.maxPrice != null && entry.price > clause.maxPrice) return false;
-        return true;
-      });
+    // Never discard a parsed budget, shape or exclusion. All explicit controls
+    // intersect with the typed conditions, including in similar suggestions.
+    const parsePhrase = createPhraseParser(taxonomy, products);
+    const tokenHit = (entry, token) => {
+      if (token.kind === 'size') return entry.sizes.includes(token.size);
+      if (token.kind === 'shape') return token.ids.some(id => entry.shapeIds.includes(id));
+      if (token.kind === 'tag') {
+        const literal = token.term || token.key;
+        return token.ids.some(id => entry.keywords.has(id)) || (literal.length > 1 && entry.normalName.includes(literal));
+      }
+      return entry.text.includes(token.key);
     };
+    const matchesV2Text = (entry, rawText) => {
+      const plan = parsePhrase(rawText);
+      if (plan.name) return entry.normalName === plan.name;
+      if (plan.sku && entry.sku.toLowerCase() !== plan.sku) return false;
+      if (plan.prices.some(({min,max}) => (min != null && entry.price < min) || (max != null && entry.price > max))) return false;
+      if (plan.exclude.some(token => tokenHit(entry, token))) return false;
+      return plan.groups.every(group => group.some(token => tokenHit(entry, token)));
+    };
+    const relevance = (entry, plan) => plan.groups.reduce((total, group) => {
+      const weight = group.some(t => entry.normalName.includes(t.key)) ? 4
+        : group.some(t => t.kind === 'tag' && t.ids.some(id => entry.primaryIds.has(id))) ? 2 : 0;
+      return total + weight;
+    }, 0);
 
     const isExcludedV2 = (entry, query) => {
       for (const [facet, spec] of Object.entries(query.exclude)) {
@@ -706,10 +911,8 @@
     const matchesNormalizedV2 = (entry, query) => {
       if (!entry || !query) return false;
       if (!matchesHardV2(entry, query)) return false;
-      const hasTagFilter =
-        hasV2TagFilter(query);
-      if (hasTagFilter && !taxonomy) return false;
-      if (hasTagFilter && !entry.profileApproved && !allowUnapprovedProfiles) return false;
+      if (!hasV2TagFilter(query)) return true;
+      if (!taxonomy || (!entry.profileApproved && !allowUnapprovedProfiles)) return false;
       for (const facet of QUERY_V2_FACETS) {
         const spec = query.facets[facet];
         if (!spec || !spec.tags.length) continue;
@@ -733,10 +936,41 @@
     const searchV2 = (entries, rawQuery) => {
       const query = normalizeQueryV2(rawQuery);
       if (!query) return [];
-      return sortEntries(
-        entries.filter((entry) => matchesNormalizedV2(entry, query)),
-        query.sort,
-      );
+      const hits = entries.filter(entry => matchesNormalizedV2(entry, query));
+      const plan = query.text ? parsePhrase(query.text) : null;
+      const sort = query.sort === 'featured' && plan?.sort ? plan.sort : query.sort;
+      if (plan?.groups.length && ['featured','relevance'].includes(sort)) {
+        const score = new Map(hits.map(entry => [entry, relevance(entry, plan)]));
+        return hits.sort((a,b) => score.get(b) - score.get(a) || a.order - b.order);
+      }
+      return sortEntries(hits, sort);
+    };
+
+    // Count choices from one pass over products that meet the other facets.
+    // Each counter means "items carrying this label", not the union with the
+    // current selection (which previously made empty choices look available).
+    const facetCountsV2 = (entries, raw, facetId) => {
+      const query = normalizeQueryV2(raw);
+      const counts = new Map();
+      const spec = query?.facets[facetId];
+      if (!spec) return counts;
+      const current = spec.tags;
+      spec.tags = [];
+      for (const entry of entries) {
+        if (!(entry.profileApproved || allowUnapprovedProfiles) || !matchesNormalizedV2(entry,query)) continue;
+        const found = new Set();
+        for (const item of entry.profileItems) {
+          if (item.facet === facetId && (spec.mode !== 'dominant' || item.level === 'primary')) found.add(item.tagId);
+        }
+        if (facetId === 'color') {
+          for (const [id, family] of taxonomy.familyById) {
+            if (family.childIds.some(child => found.has(child))) found.add(id);
+          }
+        }
+        if (spec.match === 'all' && !current.every(id => found.has(id))) continue;
+        for (const id of found) counts.set(id, (counts.get(id) || 0) + 1);
+      }
+      return counts;
     };
 
     /**
@@ -869,6 +1103,13 @@
         sku: String(input.sku ?? product.sku ?? ''),
         name: String(input.name ?? product.name ?? ''),
         text: normalizeText(searchText),
+        normalName: normalizeText(input.name ?? product.name),
+        sizes: splitList(input.sizeOptions ?? product.sizeOptions).map(size => size.toUpperCase()),
+        keywords: new Set(taxonomy ? [
+          ...tags.flatMap(label => taxonomy.resolveTagIds(label, {families:false})),
+          ...(profileApproved ? profileItems.map(item => item.tagId) : []),
+        ] : []),
+        primaryIds: new Set((profileApproved ? profileItems : []).filter(item => item.level === 'primary').map(item=>item.tagId)),
         tags: new Set(tags),
         primaryTags: new Set(primaryTags),
         secondaryTags: new Set(secondaryTags),
@@ -940,6 +1181,12 @@
       matchesStateV1: matchesState,
       normalizeQueryV2,
       matchesQueryV2,
+      facetCountsV2,
+      matchesAnyV2(entries, raw) {
+        const query = normalizeQueryV2(raw);
+        return !!query && entries.some(entry => matchesNormalizedV2(entry, query));
+      },
+      parsePhrase,
       searchV2,
       findSimilarV2,
       sortEntries,

@@ -53,7 +53,7 @@
         'https://order.saas.cab',
     ).replace(/\/+$/, '');
   const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
-  const hasPii = (value) => PII_PATTERNS.some((pattern) => pattern.test(String(value || '')));
+  const hasPii = (value) => PII_PATTERNS.some((pattern) => pattern.test(String(value || '').normalize('NFKC')));
   const cleanPrice = (value) => {
     const n = Number(value);
     return value !== '' && value != null && Number.isInteger(n) && n > 0 ? n : null;
@@ -477,7 +477,7 @@
     notify();
   }
 
-  function localSanitizeSearch(raw) {
+  function localSanitizeSearch(raw, normalizeV2) {
     let input;
     try {
       input = new URLSearchParams(String(raw || '').replace(/^\?/, ''));
@@ -487,6 +487,27 @@
     const rawQ = input.get('q') || '';
     if (hasPii(rawQ)) throw new Error('搜尋條件含個人資料，請移除後再保存');
     const q = cleanText(rawQ, 80);
+    if (input.get('qv') === '2') {
+      const ai = input.get('ai');
+      let query;
+      try {
+        const raw = ai ? JSON.parse(ai).query : JSON.parse(input.get('q2') || 'null');
+        query = normalizeV2?.(raw);
+      } catch { /* Invalid saved conditions must not be downgraded to v1. */ }
+      if (!query) throw new Error('搜尋條件格式錯誤');
+      if (hasPii(query.text)) throw new Error('搜尋條件含個人資料，請移除後再保存');
+      if (ai) query.text = '';
+      const { hard, facets, exclude } = query;
+      const filterCount = [query.text, hard.categoryIds.length, hard.shapeIds.length,
+        hard.priceMin != null || hard.priceMax != null, query.sort !== 'featured'].filter(Boolean).length
+        + [...Object.values(facets), ...Object.values(exclude)].reduce((n, group) => n + group.tags.length, 0);
+      if (!filterCount) throw new Error('目前沒有可保存的搜尋條件');
+      const out = new URLSearchParams({ qv:'2' });
+      if (q) out.set('q', q);
+      if (ai) out.set('ai', JSON.stringify({version:2, query, explanation:'已保存的 AI 搜尋條件。'}));
+      else out.set('q2', JSON.stringify(query));
+      return {params:out.toString(), searchType:ai ? 'ai' : 'rule', filterCount, defaultName:q || '我的搜尋'};
+    }
     const category = cleanText(input.get('category'), 40);
     const shape = cleanText(input.get('shape'), 40);
     const priceRaw = String(input.get('price') || '');
@@ -558,10 +579,10 @@
     return cleanText(raw, 40) || cleanText(fallback, 40) || '我的搜尋';
   }
 
-  async function saveSearch({ name = '', params = '' } = {}) {
+  async function saveSearch({ name = '', params = '', normalizeV2 } = {}) {
     await ready;
     if (state.localOnly) {
-      const sanitized = localSanitizeSearch(params);
+      const sanitized = localSanitizeSearch(params, normalizeV2);
       const finalName = localSearchName(name, sanitized.defaultName);
       const now = new Date().toISOString();
       const savedSearch = {
@@ -711,6 +732,7 @@
   }
 
   const library = {
+    paintFavoriteButtons,
     ready,
     refresh,
     favorites: () => state.favorites.map((item) => ({ ...item })),

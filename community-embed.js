@@ -148,8 +148,17 @@
   }
 
   async function getJson(path) {
-    const response = await fetch(`${API}${path}`, { credentials: 'include', headers: { Accept: 'application/json' } });
-    const payload = await response.json().catch(() => ({}));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    let response, payload;
+    try {
+      response = await fetch(`${API}${path}`, {
+        credentials: 'include', headers: { Accept: 'application/json' }, signal: controller.signal,
+      });
+      payload = await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok) {
       const error = new Error(payload.error || '社區內容載入失敗');
       error.code = payload.code || '';
@@ -196,14 +205,33 @@
         section.hidden = true;
         return;
       }
-      empty.hidden = false;
-      const emptyText = section.querySelector('[data-community-showcase-empty-text]');
-      if (emptyText) emptyText.textContent = '社區內容目前無法載入，請稍後再試。';
+      const failed = section.querySelector('[data-showcase-error]');
+      failed.hidden = false;
+      failed.querySelector('button').onclick = () => {
+        failed.hidden = true;
+        loading.hidden = false;
+        delete section.dataset.loaded;
+        load(section);
+      };
     }
   }
 
   function boot() {
-    for (const section of document.querySelectorAll('[data-community-showcase]')) load(section);
+    for (const section of document.querySelectorAll('[data-community-showcase]')) {
+      if (!('IntersectionObserver' in window)) { load(section); continue; }
+      let timer;
+      const start = () => {
+        observer.disconnect();
+        clearTimeout(timer);
+        load(section);
+      };
+      const observer = new IntersectionObserver(([entry]) => {
+        if (entry.isIntersecting) start();
+      }, { rootMargin: '480px' });
+      observer.observe(section);
+      // Give the initial gallery, recommendations and buy controls priority.
+      if (!navigator.connection?.saveData) timer = setTimeout(start, 2400);
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });

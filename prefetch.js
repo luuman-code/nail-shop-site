@@ -9,6 +9,12 @@
   var seen = new Set();
   var idleTimer = 0;
   var scrollTimer = 0;
+  var earlyTimer = 0;
+  var idleJob = 0;
+  function limited() {
+    var network = navigator.connection;
+    return network && (network.saveData || /(^|-)2g/.test(network.effectiveType || ''));
+  }
 
   function eligible(href) {
     if (!href) return '';
@@ -25,7 +31,7 @@
 
   function prefetch(href) {
     var path = eligible(href);
-    if (!path || seen.has(path)) return false;
+    if (!path || seen.has(path) || limited()) return false;
     seen.add(path);
     var link = document.createElement('link');
     link.rel = 'prefetch';
@@ -98,33 +104,39 @@
   );
 
   function visibleProductLinks(limit) {
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden' || document.readyState === 'loading' || limited()) return;
     var max = Number(limit) > 0 ? Number(limit) : 4;
     var links = Array.prototype.slice.call(
-      document.querySelectorAll('a[data-product-link], a[href^="/products/"]'),
+      document.querySelectorAll('a[data-product-link]:not([aria-hidden="true"]), .library-card a[href^="/products/"]'),
     );
     var chosen = 0;
     for (var i = 0; i < links.length && chosen < max; i += 1) {
       var link = links[i];
-      if (!link || link.offsetParent === null) continue;
+      if (!link || link.closest('[hidden],[inert]') || link.offsetParent === null) continue;
       var rect = link.getBoundingClientRect();
       if (rect.bottom < -160 || rect.top > innerHeight * 2 + 300) continue;
-      if (prefetch(link.getAttribute('href') || '')) chosen += 1;
+      var href = link.getAttribute('href') || '';
+      if (eligible(href)) {
+        prefetch(href);
+        chosen += 1;
+      }
     }
   }
 
   function scheduleIdle() {
     window.clearTimeout(idleTimer);
+    window.clearTimeout(earlyTimer);
+    if (idleJob && window.cancelIdleCallback) window.cancelIdleCallback(idleJob);
+    if (limited()) return;
     var run = function () {
       visibleProductLinks(4);
     };
     // 先抓前兩張可見商品頁（HTML 很小），其餘等閒置再抓；手機點擊前不必等到完全 idle。
-    window.setTimeout(function () {
+    earlyTimer = window.setTimeout(function () {
       visibleProductLinks(2);
     }, 320);
-    scanBrokenCovers();
     if (typeof window.requestIdleCallback === 'function') {
-      window.requestIdleCallback(run, { timeout: 1300 });
+      idleJob = window.requestIdleCallback(run, { timeout: 1300 });
     } else {
       idleTimer = window.setTimeout(run, 1300);
     }
@@ -140,6 +152,7 @@
       { once: true },
     );
   } else {
+    scanBrokenCovers();
     scheduleIdle();
   }
 

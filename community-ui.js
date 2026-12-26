@@ -82,12 +82,14 @@
     try {
       const early = method === 'GET' && window.mellowFirstReads?.get(path);
       if (early) window.mellowFirstReads.delete(path);
-      response = (early && await early) || await fetch(`${API}${path}`, {
+      const request = method === 'GET' && window.mellowCommunityRead || fetch;
+      response = (early && await early) || await request(`${API}${path}`, {
         method,
         headers: requestHeaders,
         credentials: 'include',
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+      if (response.readError) throw response.readError;
     } catch {
       throw Object.assign(new Error('目前無法連線，請稍後再試'), { status: 0, code: 'network_error' });
     }
@@ -112,7 +114,7 @@
       const me = await rawRequest('/api/public/community/auth/me');
       state.user = me.user || null;
       state.csrfToken = me.csrfToken || '';
-      state.config = me.config;
+      state.config = me.config || await rawRequest('/api/public/community/config').catch(() => ({ enabled:false }));
     } catch (error) {
       state.config = await rawRequest('/api/public/community/config').catch(() => ({ enabled:false }));
       state.user = null;

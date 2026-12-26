@@ -5,6 +5,9 @@
   if (!grid) return;
 
   const params = new URLSearchParams(location.search);
+  // A one-time landing target. Keeping it in history can move the viewport
+  // back to the first result on a later return from the product page.
+  const landOnResults = location.hash === '#shopResults';
   const legacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
   const isV2 =
     params.get('qv') === '2' ||
@@ -38,6 +41,13 @@
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const items = [...grid.querySelectorAll('.shop-item')];
   const itemBySku = new Map(items.map((item) => [item.dataset.sku, item]));
+  const mounted = new Set(items.slice(0, PAGE_SIZE));
+  items.slice(PAGE_SIZE).forEach(item => { item.hidden = true; });
+  function itemFor(entry) {
+    const item = itemBySku.get(entry.sku);
+    window.MellowTiles?.fill(item, entry.item);
+    return item;
+  }
   const taxonomy = catalog.taxonomy || {};
   const facets = catalog.facets || [];
   const facetById = new Map(facets.map((facet) => [facet.id, facet]));
@@ -121,7 +131,9 @@
   let restockMessage = null;
   let restockButton = null;
   let searchTimer = 0;
+  let editVersion = 0;
   let coverWarmToken = 0;
+  let coverWarmTimer = 0;
   let lastResultCount = 0;
   let lastSparseReport = '';
   let lastSimilarReport = '';
@@ -145,7 +157,7 @@
     const [min, max] = String(value).split('-').map(Number);
     if (min === 0 && max >= 999999) return '全部價格';
     if (min === 0) return `NT$${max} 以下`;
-    if (max >= 999999) return `NT$${min} 以上`;
+    if (max >= 99999) return `NT$${min} 以上`;
     return `NT$${min}–${max}`;
   }
 
@@ -184,11 +196,11 @@
   }
 
   function looksLikePii(value) {
-    const text = String(value || '');
+    const text = String(value || '').normalize('NFKC');
     return (
       /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(text) ||
-      /(?<!\d)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
-      /(?<!\d)\d{9,}(?!\d)/.test(text)
+      /(?:^|\D)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
+      /(?:^|\D)\d{9,}(?!\d)/.test(text)
     );
   }
 
@@ -197,6 +209,7 @@
   }
 
   function markManual() {
+    editVersion++;
     state.aiInfo = null;
     state.showSimilar = false;
     aiNotice = '';
@@ -259,7 +272,7 @@
       if (aiQuota.reason === 'global') return '今日 AI 搜尋總量已滿，請明天再試。';
       return '今天的 AI 搜尋次數已用完，明天 00:00 重置。';
     }
-    return 'AI 會把你的描述轉成顏色、風格、圖案、工藝、質感與場合等搜尋條件；每天 2 次。';
+    return '描述你想搭配的穿著或場合，每天可用 2 次。';
   }
 
   function paintAiButton() {
@@ -366,6 +379,11 @@
       return;
     }
     const rawQuery = String(input.search?.value || '').trim();
+    if (looksLikePii(rawQuery)) {
+      aiNotice = '請移除電話或 Email，再用款式、顏色或預算搜尋。';
+      paintAiButton();
+      return;
+    }
     const length = [...rawQuery].length;
     if (length < 2) {
       aiNotice = '請先輸入至少 2 個字的商品描述。';
@@ -378,6 +396,7 @@
       paintAiButton();
       return;
     }
+    const version = editVersion;
     aiLoading = true;
     aiNotice = '';
     paintAiButton();
@@ -394,8 +413,8 @@
       raw = await res.text();
     } catch {
       aiLoading = false;
+      if (version === editVersion) aiNotice = 'AI 搜尋連線失敗，可繼續使用一般搜尋。';
       paintAiButton();
-      aiNotice = 'AI 搜尋連線失敗，請稍後再試。';
       track('ai_search_failure', { query: rawQuery, errorType: 'network' });
       return;
     }
@@ -406,6 +425,7 @@
       data = {};
     }
     if (data.usage) updateAiQuota(data.usage);
+    if (version !== editVersion) { aiLoading = false; paintAiButton(); return; }
     if (!res.ok) {
       track('ai_search_failure', {
         query: rawQuery,
@@ -446,16 +466,16 @@
     Promise.resolve(eng.ready).catch(() => {}).then(() => refreshAiQuota());
   }
 
-  function syncUrl() {
-    const next = new URLSearchParams(location.search);
+  function searchParams(forSaving = false) {
+    const next = new URLSearchParams(forSaving ? '' : location.search);
     for (const key of ['qv', 'q', 'q2', 'ai', 'page']) next.delete(key);
     const active = hasActiveState();
     if (active) {
       next.set('qv', '2');
-      if (state.page > 1) next.set('page', String(state.page));
+      if (!forSaving && state.page > 1) next.set('page', String(state.page));
       const display = state.q && !looksLikePii(state.q) ? state.q : '';
       if (display) next.set('q', display);
-      if (state.aiInfo) {
+      if (state.aiInfo && !looksLikePii(JSON.stringify([state.aiInfo, state.query.text]))) {
         next.set(
           'ai',
           JSON.stringify({
@@ -466,15 +486,26 @@
           }),
         );
       } else {
-        const queryForUrl = clone(state.query);
+        const queryForUrl = { ...state.query };
         if (looksLikePii(queryForUrl.text)) queryForUrl.text = '';
-        if (hasQueryConditions(queryForUrl) || queryForUrl.sort !== 'featured') {
+        // The library API requires a structured query. A plain URL can use q alone.
+        const needsText = forSaving || queryForUrl.text !== display.trim();
+        if (hasQueryConditions({ ...queryForUrl, text: needsText && queryForUrl.text }) || queryForUrl.sort !== 'featured') {
           next.set('q2', JSON.stringify(queryForUrl));
         }
       }
     }
-    const url = `${location.pathname}${next.toString() ? `?${next.toString()}` : ''}${location.hash || ''}`;
-    history.replaceState(null, '', url);
+    return next;
+  }
+
+  function syncUrl() {
+    const next = searchParams();
+    const encoded = next.toString();
+    const hash = location.hash === '#shopResults' ? '' : location.hash;
+    const url = location.pathname + (encoded ? '?' + encoded : '') + hash;
+    if (url !== location.pathname + location.search + location.hash) {
+      try { history.replaceState(history.state, '', url); } catch { /* Safari can rate-limit history writes. */ }
+    }
     const cardLink = document.getElementById('shopCardEntry');
     if (cardLink) {
       const cardParams = new URLSearchParams(next);
@@ -485,9 +516,9 @@
   }
 
   function readUrl() {
-    state.page = Math.max(1, Number(params.get('page')) || 1);
+    state.page = Math.max(1, Math.floor(Number(params.get('page'))) || 1);
     state.showSimilar = false;
-    state.q = params.get('q') || '';
+    state.q = (params.get('q') || '').slice(0,80);
     state.aiInfo = null;
     let query = emptyQuery();
     const q2 = params.get('q2');
@@ -519,7 +550,7 @@
   }
 
   function syncInputs() {
-    if (input.search) input.search.value = state.q;
+    if (input.search && input.search.value !== state.q) input.search.value = state.q;
     if (input.shape) {
       const shapes = state.query.hard.shapeIds;
       input.shape.value = shapes.length === 1 ? shapes[0] : '';
@@ -547,7 +578,7 @@
         .map((shape) => el('option', { value: shape.id }, shape.label)),
     );
     const label = input.category?.closest('.shop-filter');
-    if (label) label.style.display = 'none';
+    if (label) { label.style.display = 'none'; label.parentElement.classList.add('is-v2'); }
   }
 
   function setupLegacyUiHidden() {
@@ -615,63 +646,6 @@
         ),
       ),
     );
-  }
-
-  function buildTagPicker() {
-    const picker = el('section', { class: 'shop-tag-picker', id: 'shopV2TagPicker', 'aria-label': '標籤選擇' });
-    // 舊版清單的按鈕保留在頁面上；V2 時把它移到新的標籤選擇區，避免出現兩顆「清除」。
-    let clear = document.getElementById('shopClear');
-    if (clear) {
-      clear.textContent = '清除全部條件';
-      clear.setAttribute('data-facet-clear-all', '1');
-      clear.hidden = false;
-    } else {
-      clear = el(
-        'button',
-        { type: 'button', class: 'btn btn--sm btn--ghost', id: 'shopClear', 'data-facet-clear-all': '1' },
-        '清除全部條件',
-      );
-    }
-    picker.append(
-      el(
-        'div',
-        { class: 'shop-tag-picker__head' },
-        el(
-          'div',
-          {},
-          el('h2', { class: 'shop-tag-picker__title' }, '標籤選擇'),
-          el('p', { class: 'small muted shop-tag-picker__hint' }, '點選類別，再選擇想要的標籤；不同類別會同時符合。'),
-        ),
-        clear,
-      ),
-    );
-    const grid = el('div', { class: 'shop-tag-picker__grid' });
-    for (const facet of facets) {
-      const count = el('span', { class: 'shop-tag-category__count', 'data-facet-selected-count': facet.id, hidden: true }, '0');
-      const mode = el('span', { class: 'shop-tag-category__mode', 'data-facet-mode': facet.id, hidden: true }, '');
-      grid.append(
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'shop-tag-category',
-            'data-open-facet': facet.id,
-            'aria-haspopup': 'dialog',
-            'aria-controls': 'shopFacetDialog',
-          },
-          el('span', { class: 'shop-tag-category__label' }, facet.label),
-          el(
-            'span',
-            { class: 'shop-tag-category__meta' },
-            count,
-            mode,
-            el('span', { class: 'shop-tag-category__arrow', 'aria-hidden': 'true' }, '›'),
-          ),
-        ),
-      );
-    }
-    picker.append(grid);
-    return picker;
   }
 
   function buildFacetDialog() {
@@ -759,17 +733,8 @@
   }
 
   function paintFacets(strictCount) {
-    const counts = new Map();
-    const getCount = (facetId, tagId) => {
-      const key = `${facetId}:${tagId}`;
-      if (counts.has(key)) return counts.get(key);
-      const query = clone(state.query);
-      const list = query.facets[facetId].tags;
-      if (!list.includes(tagId)) list.push(tagId);
-      const count = countForQuery(query);
-      counts.set(key, count);
-      return count;
-    };
+    const counts = activeFacetId ? engine.facetCountsV2(entries, state.query, activeFacetId) : null;
+    const getCount = (_, id) => counts?.get(id) || 0;
     if (tagPicker) {
       tagPicker.querySelectorAll('[data-open-facet]').forEach((button) => {
         const facetId = button.dataset.openFacet;
@@ -805,6 +770,8 @@
         const spec = state.query.facets.color;
         button.setAttribute('aria-pressed', String((spec?.mode || 'dominant') === button.dataset.colorMode));
       });
+      const done = facetDialog.querySelector('[data-v2-dialog-close]');
+      if (done) done.textContent = '完成 · ' + strictCount + ' 款';
       if (facetDialogSummary) {
         const labels = (state.query.facets[activeFacetId]?.tags || []).map(tagLabel);
         facetDialogSummary.textContent = labels.length
@@ -838,7 +805,7 @@
     }
     for (const id of state.query.hard.categoryIds) {
       nodes.push(chip(`分類：${categoryLabel(id)}`, () => {
-        state.query.hard.categoryIds = [];
+        state.query.hard.categoryIds = state.query.hard.categoryIds.filter(value => value !== id);
         markManual();
         state.page = 1;
         render();
@@ -872,7 +839,9 @@
         }));
       }
     }
-    if (state.query.text) {
+    const phrase = state.query.text && engine.parsePhrase(state.query.text);
+    if (phrase && phrase.labels.length <= 1 && !phrase.approximate &&
+        !phrase.exclude.length && !phrase.sort.startsWith('price-')) {
       nodes.push(chip(`關鍵字：${state.query.text}`, () => {
         state.query.text = '';
         state.q = '';
@@ -936,28 +905,34 @@
       const item = itemBySku.get(entry.sku);
       const img = item?.querySelector('.product-card__media img');
       if (!img) return;
-      img.loading = index < 4 ? 'eager' : 'lazy';
-      img.setAttribute('fetchpriority', index === 0 ? 'high' : 'auto');
+      const loading = index < 4 ? 'eager' : 'lazy';
+      const priority = index === 0 ? 'high' : 'auto';
+      if (img.loading !== loading) img.loading = loading;
+      if (img.getAttribute('fetchpriority') !== priority) img.setAttribute('fetchpriority', priority);
     });
   }
 
   function warmNextPageCovers(strict, start, totalPages) {
     const token = (coverWarmToken += 1);
-    if (state.page >= totalPages) return;
+    window.clearTimeout(coverWarmTimer);
+    if (state.page >= totalPages || navigator.connection?.saveData || /(^|-)2g/.test(navigator.connection?.effectiveType || '')) return;
     const next = strict.slice(start + PAGE_SIZE, start + PAGE_SIZE + 4);
     const run = () => {
       if (token !== coverWarmToken) return;
-      next.forEach((entry) => preloadCardCover(itemBySku.get(entry.sku)));
+      next.forEach((entry) => {
+        const item = itemFor(entry);
+        if (item) mounted.add(item);
+        preloadCardCover(item);
+      });
     };
-    if (typeof window.requestIdleCallback === 'function') {
-      window.requestIdleCallback(run, { timeout: 1800 });
-    } else {
-      window.setTimeout(run, 900);
-    }
+    // Avoid fetching the next four covers for every intermediate keystroke.
+    coverWarmTimer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 1800 });
+      else run();
+    }, 550);
   }
 
-  function relaxVariants() {
-    const current = countForQuery(state.query);
+  function relaxVariants(current) {
     if (current > SPARSE_LIMIT) return [];
     const out = [];
     const seen = new Set();
@@ -972,7 +947,7 @@
       seen.add(key);
       out.push({ label, count, query: normalized });
     };
-    if (state.query.facets.color.mode === 'dominant') {
+    if (state.query.facets.color.tags.length && state.query.facets.color.mode === 'dominant') {
       push('也包含搭配色', (query) => { query.facets.color.mode = 'any'; });
     }
     for (const facet of facets) {
@@ -1043,6 +1018,10 @@
 
   async function submitRestock() {
     if (!restockButton) return;
+    if (looksLikePii(state.q) || looksLikePii(state.query.text)) {
+      if (restockMessage) restockMessage.textContent = '請先移除關鍵字中的電話或 Email。';
+      return;
+    }
     const eng = window.MellowEngagement;
     if (!eng?.enabled || !eng?.visitorId) {
       if (restockMessage) restockMessage.textContent = '目前無法取得訪客識別，請重新整理頁面後再試。';
@@ -1103,7 +1082,8 @@
 
   function similarSection(similar) {
     const cards = similar.map((row) => {
-      const original = itemBySku.get(row.entry.sku);
+      const original = itemFor(row.entry);
+      if (original) mounted.add(original);
       if (!original) return null;
       const copy = original.cloneNode(true);
       copy.hidden = false;
@@ -1125,7 +1105,7 @@
   function renderExtras(strict) {
     if (!extras) return;
     const sparse = strict.length <= SPARSE_LIMIT;
-    const similar = hasQueryConditions(state.query)
+    const similar = Object.values(state.query.facets).some(facet => facet.tags.length)
       ? engine.findSimilarV2(entries, state.query, { limit: SIMILAR_LIMIT })
       : [];
     if (sparse) {
@@ -1157,22 +1137,23 @@
       return;
     }
     const nodes = [];
-    if (sparse) {
-      nodes.push(el('p', { class: 'shop-v2-extras__lead' }, strict.length === 0
-        ? '目前沒有完全符合的款式。可以放寬一項條件，或看看相近款；相近款不計入嚴格結果。'
-        : `只有 ${strict.length} 款完全符合；下面先列完嚴格結果，再列相近款。`));
+    if (sparse && similar.length) {
+      nodes.push(el('p', { class: 'shop-v2-extras__lead' }, '以下是相近款，未計入符合條件的款數。'));
     }
     if (sparse) {
-      const relax = relaxVariants();
+      const relax = relaxVariants(strict.length).filter(variant =>
+        strict.length || variant.count < entries.length);
       if (relax.length) {
         nodes.push(el('div', { class: 'shop-v2-relax' },
-          el('strong', { class: 'small' }, '放寬條件（不會自動套用）'),
+          el('strong', { class: 'small' }, '試試放寬一項條件'),
           el('div', { class: 'shop-v2-relax__buttons' }, ...relax.map((variant) =>
             el('button', {
               type: 'button',
               class: 'btn btn--sm',
               onclick: () => {
                 state.query = variant.query;
+                state.q = state.query.text;
+                syncInputs();
                 markManual();
                 state.page = 1;
                 render();
@@ -1194,11 +1175,6 @@
         track('similar_view', { count: similar.length, contractVersion: 2 });
       }
     }
-    if (strict.length === 0) {
-      nodes.push(el('div', { class: 'shop-v2-empty-actions' },
-        el('button', { type: 'button', class: 'btn', onclick: clearFilters }, '看全部商品'),
-      ));
-    }
     if (sparse) {
       nodes.push(el('button', { type: 'button', class: 'btn shop-v2-restock-open', onclick: openRestockDialog }, '找不到想要的？登記補款需求'));
     }
@@ -1207,23 +1183,34 @@
   }
 
   function render() {
+    grid.removeAttribute('data-restoring');
+    syncInputs();
     const strict = engine.searchV2(entries, state.query);
     lastResultCount = strict.length;
+    window.MellowStyleHints?.paint(document.getElementById('shopSuggestions'), input.search, engine, state.query, entries, strict.length);
     const totalPages = Math.max(1, Math.ceil(strict.length / PAGE_SIZE));
     state.page = Math.min(Math.max(1, state.page), totalPages);
-    items.forEach((item) => {
-      item.hidden = true;
-    });
-    strict.forEach((entry) => {
-      const item = itemBySku.get(entry.sku);
-      if (item) grid.append(item);
-    });
     const start = (state.page - 1) * PAGE_SIZE;
     const visibleEntries = strict.slice(start, start + PAGE_SIZE);
-    visibleEntries.forEach((entry) => {
-      const item = itemBySku.get(entry.sku);
-      if (item) item.hidden = false;
-    });
+    const next = visibleEntries.map(itemFor).filter(Boolean);
+    for (const item of mounted) {
+      if (!item.hidden && !next.includes(item)) item.hidden = true;
+    }
+    let cursor = grid.firstElementChild;
+    for (const item of next) {
+      if (item !== cursor) grid.insertBefore(item, cursor);
+      if (item.hidden) item.hidden = false;
+      mounted.delete(item);
+      mounted.add(item);
+      cursor = item.nextElementSibling;
+    }
+    // Reuse recently displayed cards during edits and backspacing. Keep at
+    // most one previous page here and evict the least recently seen first.
+    while (mounted.size > PAGE_SIZE * 2) {
+      const oldest = mounted.values().next().value;
+      mounted.delete(oldest);
+      oldest.replaceChildren();
+    }
     warmPageCovers(visibleEntries);
     warmNextPageCovers(strict, start, totalPages);
     if (shopEmpty) shopEmpty.hidden = strict.length > 0;
@@ -1231,26 +1218,30 @@
     const count = document.getElementById('shopCount');
     if (count) {
       count.textContent = hasActiveState()
-        ? `找到 ${strict.length} 款完全符合（共 ${entries.length} 款）`
+        ? `找到 ${strict.length} 款`
         : `共 ${entries.length} 款`;
     }
+    const refine = document.getElementById('shopRefine');
+    if (refine) refine.hidden = !hasActiveState();
     const clearTop = document.getElementById('shopClear');
     if (clearTop) {
       clearTop.hidden = false;
       clearTop.disabled = !hasActiveState();
     }
     const saveSearch = document.getElementById('shopSaveSearch');
-    if (saveSearch) saveSearch.hidden = !hasActiveState();
+    if (saveSearch) saveSearch.hidden = !hasActiveState() || looksLikePii(state.q) || looksLikePii(state.query.text);
     paintFacets(strict.length);
     renderSelectedChips();
     renderAiResult();
     renderPager(strict.length, totalPages);
     renderExtras(strict);
     syncUrl();
-    window.MellowPrefetch?.visible?.(4);
+    window.MellowPrefetch?.schedule?.();
   }
 
   function clearFilters() {
+    editVersion++;
+    window.clearTimeout(searchTimer);
     state.query = emptyQuery();
     state.q = '';
     state.aiInfo = null;
@@ -1269,7 +1260,28 @@
       const card = event.target.closest('[data-similar-sku]');
       if (card) track('similar_click', { sku: card.dataset.similarSku, contractVersion: 2 });
     });
-    input.search?.addEventListener('input', () => {
+    const submit = document.getElementById('shopSubmit');
+    submit.disabled = false;
+    document.getElementById('shopRefine')?.addEventListener('click', event => {
+      event.preventDefault();
+      document.getElementById('shopControls')?.scrollIntoView({ block:'start', behavior:'instant' });
+    });
+    const commit = () => {
+      const q = state.q.trim();
+      input.search.blur();
+      const target = lastResultCount ? grid : shopEmpty;
+      target?.focus({ preventScroll: true });
+      const hints = document.getElementById('shopSuggestions');
+      const start = lastResultCount ? document.getElementById('shopCount')?.closest('.shop-result-row') : hints && !hints.hidden ? hints : target;
+      (start || target)?.scrollIntoView({block:'start',behavior:'instant'});
+      if (q && !looksLikePii(q)) track('search_commit', { query:q, results:lastResultCount });
+    };
+    submit.addEventListener('click', commit);
+    input.search?.addEventListener('compositionend', () => {
+      if (input.search.value !== state.q) input.search.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    input.search?.addEventListener('input', (event) => {
+      if (event.isComposing || state.q === input.search.value && !state.aiInfo) return;
       state.q = input.search.value;
       state.query.text = state.q.trim().slice(0, 80);
       markManual();
@@ -1277,7 +1289,7 @@
       render();
       window.clearTimeout(searchTimer);
       const q = state.q.trim();
-      if (q) {
+      if (q && !looksLikePii(q)) {
         searchTimer = window.setTimeout(() => {
           track('search_submit', { query: q });
           track('search', { query: q, results: lastResultCount });
@@ -1285,11 +1297,9 @@
       }
     });
     input.search?.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return;
-      const q = state.q.trim();
-      if (!q) return;
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
-      track('search_commit', { query: q, results: lastResultCount });
+      commit();
     });
     input.shape?.addEventListener('change', () => {
       state.query.hard.shapeIds = input.shape.value ? [input.shape.value] : [];
@@ -1315,7 +1325,7 @@
       render();
       track('sort', { value: state.query.sort, contractVersion: 2 });
     });
-    document.getElementById('shopClear')?.addEventListener('click', clearFilters);
+
     document.getElementById('shopEmptyClear')?.addEventListener('click', clearFilters);
   }
 
@@ -1379,8 +1389,8 @@
       if (submit) submit.disabled = true;
       if (error) error.hidden = true;
       try {
-        const search = location.search.replace(/^\?/, '');
-        await lib.saveSearch({ name: nameInput?.value || '', params: search });
+        const search = searchParams(true).toString();
+        await lib.saveSearch({ name: nameInput?.value || '', params: search, normalizeV2: engine.normalizeQueryV2 });
         close();
         lib.showToast('已保存搜尋，可在「甲片櫃」查看');
       } catch (err) {
@@ -1397,8 +1407,8 @@
   function setupTagPicker() {
     const anchor = document.getElementById('shopSelected');
     if (!anchor) return;
-    tagPicker = buildTagPicker();
-    anchor.after(tagPicker);
+    tagPicker = document.getElementById('shopV2TagPicker');
+    tagPicker.querySelectorAll('[data-open-facet]').forEach(button => {button.disabled = false;});
     buildFacetDialog();
     tagPicker.addEventListener('click', onFacetClick);
     facetDialog.addEventListener('click', onFacetClick);
@@ -1416,11 +1426,19 @@
   function setupReturnMemory() {
     const RETURN_KEY = 'mellow_shop_return_v1';
     let saveTimer = 0;
+    let opened = null;
+    grid.addEventListener('click', event => {
+      const link = event.target.closest('a.product-card');
+      if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      opened = {sku:link.dataset.sku, top:link.getBoundingClientRect().top, y:window.scrollY, at:Date.now()};
+      save();
+    }, {capture:true});
     const save = () => {
       try {
         sessionStorage.setItem(RETURN_KEY, JSON.stringify({
           url: `${location.pathname}${location.search}`,
           scrollY: Math.round(window.scrollY || 0),
+          opened: opened && Date.now()-opened.at < 10000 && Math.abs(opened.y-window.scrollY)<4 ? opened : null,
           savedAt: Date.now(),
         }));
       } catch {
@@ -1431,10 +1449,34 @@
       window.clearTimeout(saveTimer);
       saveTimer = window.setTimeout(save, 180);
     };
+    // Restore position on return from a product, never on a new search
+    // with the same URL (including the same popular one-tap suggestion).
+    const navigation = performance.getEntriesByType?.('navigation')?.[0]?.type;
+    const fromFinder = landOnResults && navigation !== 'back_forward';
+    if (fromFinder) {
+      // The grid is already rendered. Do this once, before any tap or swipe
+      // can be overwritten by a queued frame from the landing page.
+      const destination = lastResultCount ? 'shopResults' : 'shopControls';
+      document.getElementById(destination)?.scrollIntoView({block:'start', behavior:'instant'});
+    }
     try {
-      const saved = JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null');
+      const saved = navigation === 'back_forward' && JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null');
       if (saved && saved.url === `${location.pathname}${location.search}` && Number(saved.scrollY) > 0 && Date.now() - Number(saved.savedAt || 0) < 12 * 60 * 60 * 1000) {
-        window.requestAnimationFrame(() => window.scrollTo(0, Number(saved.scrollY) || 0));
+        // An estimated off-screen row can differ from a measured row when a
+        // name wraps. Measure this one page on return, then restore the actual
+        // card's offset. New filter changes resume off-screen rendering.
+        grid.setAttribute('data-restoring', '');
+        const tile = itemBySku.get(saved.opened?.sku);
+        const link = tile && !tile.hidden && tile.querySelector('a.product-card');
+        const restore = () => {
+          let top = Number(saved.scrollY);
+          if (link && Number.isFinite(saved.opened.top)) {
+            const offset = Math.min(saved.opened.top, window.innerHeight - 80);
+            top = window.scrollY + link.getBoundingClientRect().top - offset;
+          }
+          window.scrollTo({top, behavior:'instant'});
+        };
+        window.requestAnimationFrame(restore);
       }
     } catch {
       /* ignore */
@@ -1452,6 +1494,12 @@
   setupTagPicker();
   bindEvents();
   readUrl();
+  if (input.search?.value && input.search.value !== state.q) {
+    state.q = input.search.value;
+    state.query.text = state.q.trim().slice(0,80);
+    state.aiInfo = null;
+    state.page = 1;
+  }
   syncInputs();
   render();
   setupSaveSearch();

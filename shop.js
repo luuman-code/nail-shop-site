@@ -9,11 +9,37 @@
     bootParams.get('qv') === '2' ||
     (bootParams.get('qv') !== '1' && !legacyKeys.some((key) => bootParams.has(key)));
   if (bootV2) return;
+  document.getElementById('shopSubmit')?.remove();
+  document.getElementById('shopSuggestions')?.remove();
+  document.getElementById('shopCategory').closest('label').hidden = false;
+  document.querySelector('.shop-filter-row').classList.remove('is-v2');
+  const reset = document.getElementById('shopClear');
+  reset.disabled = false;
+  document.querySelector('.shop-result-actions').append(reset);
+  document.getElementById('shopV2TagPicker')?.remove();
+  for (const id of ['legacyTagButtons','legacyTagControls']) {
+    const template = document.getElementById(id);
+    if (template) template.replaceWith(template.content);
+  }
   const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
 
   const PAGE_SIZE = 12;
   const items = [...grid.querySelectorAll('.shop-item')];
   const total = items.length;
+  // Legacy shared links still use the old, layered search controls.
+  if (window.MellowTiles) {
+    const rows = JSON.parse(document.getElementById('shopSearchCatalog').textContent).products;
+    const bySku = new Map(rows.map(row=>[row.sku,row]));
+    for (const item of items) {
+      const row = bySku.get(item.dataset.sku);
+      if (!row) continue;
+      window.MellowTiles.fill(item,row);
+      Object.assign(item.dataset, {
+        name: row.name, category:row.category, shapes:row.shapes.join('|'), search:row.searchText,
+        primaryTags:row.primaryTags.join('|'), secondaryTags:row.secondaryTags.join('|'), order:row.order,
+      });
+    }
+  }
   const el = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -350,6 +376,11 @@
       return;
     }
     const query = String(input.search?.value || '').trim();
+    if (looksLikePii(query)) {
+      aiNotice = '請先移除電話或 Email。';
+      paintAiButton();
+      return;
+    }
     const length = [...query].length;
     if (length < 2) {
       aiNotice = '請先輸入至少 2 個字的商品描述。';
@@ -556,7 +587,7 @@
 
   function syncUrl() {
     const params = new URLSearchParams();
-    if (state.q) params.set('q', state.q);
+    if (state.q && !looksLikePii(state.q)) params.set('q', state.q);
     if (state.category) params.set('category', state.category);
     if (state.shape) params.set('shape', state.shape);
     if (state.price) params.set('price', state.price);
@@ -687,11 +718,15 @@
       state.secondaryTags.size ||
       state.searchPrimaryTags.size ||
       state.searchSecondaryTags.size;
-    if (!conditions.length && !hasTags) {
+    const textTerms = state.q && !state.ai ? engine.queryFor(state.q)?.clauses?.flatMap(clause => [
+      ...clause.concepts.map(tags => tags.join('／')), ...clause.textTerms,
+    ]) : [];
+    if (!conditions.length && !hasTags && !textTerms?.length) {
       box.hidden = true;
       return;
     }
     box.hidden = false;
+    if (textTerms?.length) box.append(el('span', { class: 'small muted' }, '關鍵字：' + textTerms.join('、')));
     for (const [label, value, field] of conditions) {
       const text = field === 'price' ? priceLabel() : field === 'sort' ? sortLabel[value] || value : value;
       box.append(
@@ -808,7 +843,7 @@
         : `共 ${total} 款`;
     }
     const clear = document.getElementById('shopClear');
-    if (clear) clear.hidden = !hasActiveFilters();
+    if (clear) { clear.hidden = false; clear.disabled = !hasActiveFilters(); }
     const saveSearch = document.getElementById('shopSaveSearch');
     if (saveSearch) saveSearch.hidden = !hasActiveFilters();
     paintTagButtons();
@@ -845,7 +880,7 @@
   const trackSearch = () => {
     window.clearTimeout(searchTimer);
     const q = state.q.trim();
-    if (!q) return;
+    if (!q || looksLikePii(q)) return;
     searchTimer = window.setTimeout(() => {
       track('search_submit', { query: q });
       track('search', { query: q, results: lastResultCount });
@@ -1004,11 +1039,11 @@
   });
 
   function looksLikePii(value) {
-    const text = String(value || '');
+    const text = String(value || '').normalize('NFKC');
     return (
       /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(text) ||
-      /(?<!\d)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
-      /(?<!\d)\d{9,}(?!\d)/.test(text)
+      /(?:^|\D)(?:\+?886[-\s]?|0)?9\d{2}[-\s]?\d{3}[-\s]?\d{3}(?!\d)/.test(text) ||
+      /(?:^|\D)\d{9,}(?!\d)/.test(text)
     );
   }
 

@@ -355,6 +355,7 @@
     container.replaceChildren(...list.map((entry, index) => buildCard(entry, 'recent', index)));
   }
 
+  const searchLabels = JSON.parse(document.getElementById('libraryLabels')?.textContent || '{}');
   function searchSummary(search) {
     let params;
     try {
@@ -365,6 +366,25 @@
     const labels = [];
     const q = params.get('q');
     if (q) labels.push(`搜尋：${q}`);
+    if (params.get('qv') === '2') {
+      try {
+        const query = params.has('ai') ? JSON.parse(params.get('ai')).query : JSON.parse(params.get('q2'));
+        const group = (ids, prefix = '') => {
+          const list = (ids || []).map(id => searchLabels[id]).filter(name => typeof name === 'string');
+          if (list.length) labels.push(prefix + list.join('／'));
+        };
+        if (!q && query.text) labels.push(query.text);
+        const { categoryIds, shapeIds, priceMin, priceMax } = query.hard;
+        group(categoryIds);
+        group(shapeIds);
+        if (priceMax != null && !priceMin) labels.push('NT$' + priceMax + ' 以下');
+        else if (priceMin != null) labels.push('NT$' + priceMin + (priceMax == null || priceMax >= 99999 ? ' 以上' : '–' + priceMax));
+        for (const f of Object.values(query.facets || {})) group(f.tags);
+        for (const f of Object.values(query.exclude || {})) group(f.tags, '排除');
+        if (SORT_LABEL[query.sort]) labels.push(SORT_LABEL[query.sort]);
+      } catch { /* old entries still have a searchable display name */ }
+      return labels;
+    }
     if (params.get('category')) labels.push(`分類：${params.get('category')}`);
     if (params.get('shape')) labels.push(`甲型：${params.get('shape')}`);
     if (params.get('price')) labels.push(`價格：${params.get('price')}`);
@@ -418,7 +438,7 @@
               'a',
               {
                 class: 'btn btn--sm',
-                href: `/shop/?${search.params}`,
+                href: `/shop/?${search.params}${new URLSearchParams(search.params).get('qv') === '2' ? '#shopResults' : ''}`,
                 dataset: { openSearch: search.id },
               },
               '打開',
@@ -456,11 +476,19 @@
     }
   }
 
-  function renderAll() {
-    renderFavorites();
-    renderRecent();
-    renderSearches();
+  let renderFrame = 0;
+  function renderActive() {
+    if (renderFrame) cancelAnimationFrame(renderFrame);
+    renderFrame = 0;
     renderCounts();
+    if (activeTab === 'recent') renderRecent();
+    else if (activeTab === 'searches') renderSearches();
+    else renderFavorites();
+  }
+
+  // Library, price and coupon state often settle together. Only paint the visible tab.
+  function queueRender() {
+    if (!renderFrame) renderFrame = requestAnimationFrame(renderActive);
   }
 
   function setTab(name) {
@@ -474,6 +502,7 @@
     document.querySelectorAll('[data-library-panel]').forEach((panel) => {
       panel.hidden = panel.dataset.libraryPanel !== next;
     });
+    renderActive();
     try {
       history.replaceState(null, '', `${location.pathname}${location.search}#${next}`);
     } catch {
@@ -554,6 +583,16 @@
     document.querySelectorAll('[data-library-tab]').forEach((tab) => {
       tab.addEventListener('click', () => setTab(tab.dataset.libraryTab));
     });
+    const tabs = Array.from(document.querySelectorAll('[data-library-tab]'));
+    tabs.forEach((tab, index) => tab.addEventListener('keydown', (event) => {
+      const key = event.key;
+      if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(key)) return;
+      event.preventDefault();
+      const target = key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 :
+        (index + (key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      setTab(tabs[target].dataset.libraryTab);
+      tabs[target].focus();
+    }));
     document.getElementById('libraryFavorites')?.addEventListener('click', (event) => {
       const button = event.target instanceof Element ? event.target.closest('[data-library-add]') : null;
       if (!button) return;
@@ -687,7 +726,11 @@
   function boot() {
     lib = window.MellowLibrary;
     if (!lib) {
-      window.setTimeout(boot, 60);
+      const notice = document.getElementById('libraryUnavailable');
+      if (notice) {
+        notice.hidden = false;
+        notice.querySelector('button')?.addEventListener('click', () => location.reload());
+      }
       return;
     }
     parseCatalog();
@@ -695,21 +738,16 @@
     activeTab = ['favorites', 'recent', 'searches'].includes(initial) ? initial : 'favorites';
     bind();
     setTab(activeTab);
-    renderAll();
-    lib.subscribe(renderAll);
-    document.addEventListener('mellow:price-alerts', renderAll);
-    document.addEventListener('mellow:coupons', renderAll);
-    const attachPriceAlerts = () => {
-      if (!window.MellowPriceAlerts) {
-        window.setTimeout(attachPriceAlerts, 60);
-        return;
-      }
-      Promise.resolve(window.MellowPriceAlerts.ready).then(renderAll).catch(() => {});
-    };
-    attachPriceAlerts();
+    lib.subscribe(queueRender);
+    document.addEventListener('mellow:price-alerts', queueRender);
+    document.addEventListener('mellow:coupons', queueRender);
+    window.addEventListener('pageshow', (event) => { if (event.persisted) queueRender(); });
+    if (window.MellowPriceAlerts) {
+      Promise.resolve(window.MellowPriceAlerts.ready).then(queueRender).catch(() => {});
+    }
     Promise.resolve(lib.ready)
       .then(() => {
-        renderAll();
+        queueRender();
         if (!viewTracked) {
           viewTracked = true;
           track('favorite_page_view', { itemCount: lib.favorites().length });
