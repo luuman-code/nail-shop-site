@@ -468,6 +468,32 @@
   let codeTimer = 0;
   let resendAt = 0;
 
+  // Only an enum and a short-lived, per-tab attempt ID. Never send a return URL or credentials.
+  const loginKey = 'club.login.metrics.v1';
+  const loginPage = (path) => /checkout/.test(path) ? 'checkout' : /post/.test(path) ? 'post' : /community/.test(path) ? 'community' : 'shop';
+  let attempt;
+  function loginMetric(status, method, path) {
+    try {
+      if (status === 'open') {
+        attempt = { at:Date.now(), id:crypto.randomUUID().slice(0,12), method:'none',
+          entryPoint:loginPage(path || location.pathname),
+          context:/FBAN|FBAV|FB_IAB|FB4A/i.test(navigator.userAgent) ? 'facebook' : 'browser' };
+      } else if (!attempt) attempt = JSON.parse(sessionStorage.getItem(loginKey));
+      if (!attempt || Date.now()-attempt.at > 900000) return;
+      if (method) attempt.method = method;
+      if (status === 'return' && (!attempt.success || loginPage(location.pathname) !== attempt.entryPoint)) return;
+      if (status === 'cancel' && attempt.success) return;
+      if (status === 'open' && attempt.success) return;
+      const {context, entryPoint, id} = attempt;
+      track('member_login', {status, method:attempt.method, context, entryPoint, groupId:id});
+      if (status === 'success') attempt.success = true;
+      if (['cancel','return'].includes(status)) {
+        sessionStorage.removeItem(loginKey);
+        attempt = null;
+      } else sessionStorage.setItem(loginKey, JSON.stringify(attempt));
+    } catch { /* Login remains usable without storage. */ }
+  }
+
   function ensureLoginModal() {
     if (loginModal) return loginModal;
     const overlay = h('div', { class: 'community-modal', hidden: true, 'data-community-login': true });
@@ -545,6 +571,7 @@
     const targetLabel = overlay.querySelector('[data-code-target]');
     const google = overlay.querySelector('[data-google]');
     google.addEventListener('click', async () => {
+      loginMetric('select','google');
       google.disabled = true;
       showError('email', '');
       try {
@@ -557,6 +584,7 @@
         if (new URL(url).origin !== 'https://accounts.google.com') throw new Error();
         location.assign(url);
       } catch {
+        loginMetric('error','google');
         showError('email', '無法開啟 Google，請再試一次或改用 Email 驗證碼。');
       } finally {
         google.disabled = false;
@@ -597,6 +625,7 @@
       updateResend();
     };
     const close = () => {
+      if (!overlay.hidden && !state.user) loginMetric('cancel');
       overlay.hidden = true;
       stopCodeTimer();
       showError('email', '');
@@ -608,6 +637,7 @@
       const pending = { ...loginState };
       close();
       renderAccounts();
+      if (!pending.next || pending.next === currentPath()) loginMetric('return');
       if (pending.onSuccess) {
         try {
           await pending.onSuccess();
@@ -639,6 +669,7 @@
       emailInput.focus();
     });
     sendButton.addEventListener('click', async () => {
+      loginMetric('select','email');
       const email = emailInput.value.trim();
       showError('email', '');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -664,6 +695,7 @@
         setStep('code');
         startCodeTimer();
       } catch (error) {
+        loginMetric('error','email');
         showError('email', error.message || '寄送失敗，請稍後再試');
       } finally {
         setBusy(sendButton, false, '寄送驗證碼');
@@ -685,6 +717,7 @@
         });
         await refresh();
         if (!state.user) throw new Error('登入狀態建立失敗，請再試一次');
+        loginMetric('success','email');
         if (state.user.profileComplete) {
           await finish();
         } else {
@@ -692,6 +725,7 @@
           setStep('profile');
         }
       } catch (error) {
+        loginMetric('error','email');
         showError('code', error.message || '驗證失敗，請再試一次');
       } finally {
         setBusy(verifyButton, false, '驗證並登入');
@@ -763,6 +797,7 @@
     }
     const modal = ensureLoginModal();
     const nextPath = safeNext(next);
+    if (!state.user && modal.overlay.hidden) loginMetric('open', null, nextPath);
     loginState = { onSuccess: typeof onSuccess === 'function' ? onSuccess : null, next: nextPath, email: '' };
     modal.overlay.hidden = false;
     modal.showError('email', '');
@@ -1029,7 +1064,10 @@
     await refresh();
     renderAccounts();
     const params = new URLSearchParams(location.search);
+    if (state.user && !params.has('google')) loginMetric('return');
     if (params.has('google') && location.pathname === '/community/') {
+      loginMetric(state.user ? 'success' : ['cancel','cancelled','denied'].includes(params.get('google')) ? 'cancel' : 'error', 'google');
+      if (state.user?.profileComplete) loginMetric('return');
       let next = '';
       try {
         next = safeNext(sessionStorage.getItem('club-login-return'));
@@ -1044,7 +1082,7 @@
         if (next && next !== '/community/') resume();
       } else {
         openLogin({onSuccess:resume});
-        if (!state.user) loginModal?.showError('email', 'Google 登入未完成，請重試或改用 Email 驗證碼。');
+        if (!state.user && params.get('google')!=='cancel') loginModal?.showError('email', 'Google 登入未完成，請重試或改用 Email 驗證碼。');
       }
     }
     if (params.get('login') === '1' && (!state.user || !state.user.profileComplete)) {

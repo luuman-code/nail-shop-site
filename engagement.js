@@ -220,6 +220,40 @@
   }
 
   let flushTimer = 0;
+  // 一次表單就緒使用固定事件 ID。重整與退避重送都沿用，新的購買動作另計。
+  const attemptKey = 'mellow_checkout_attempt_v2';
+  let activeAttempt;
+  function trackingId(type, details) {
+    if (type === 'checkout_click' || type === 'order_entry_click') {
+      activeAttempt = null;
+      try { sessionStorage.removeItem(attemptKey); } catch {}
+    }
+    if (type !== 'begin_checkout') return makeId('e');
+    const key = JSON.stringify([sessionId, details.context, details.lines, details.total]);
+    try { activeAttempt ||= JSON.parse(sessionStorage.getItem(attemptKey)); } catch {}
+    if (activeAttempt?.key !== key || !activeAttempt.id) {
+      activeAttempt = {key, id:makeId('e')};
+      try { sessionStorage.setItem(attemptKey, JSON.stringify(activeAttempt)); } catch {}
+    }
+    return activeAttempt.id;
+  }
+
+  let nextAttemptAt = 0;
+  function acknowledge(batch, retry, seconds = 0) {
+    const remove = new Set();
+    let wait = 0;
+    for (const event of batch) {
+      if (!retry || (event.attempts || 0) >= 3) remove.add(event);
+      else {
+        event.attempts = (event.attempts || 0) + 1;
+        wait = Math.max(wait, 1000 * Math.min(60, Math.max(seconds || 0, 2 ** event.attempts)));
+      }
+    }
+    for(let i=queue.length-1; i>=0; i--) if(remove.has(queue[i])) queue.splice(i,1);
+    nextAttemptAt = wait ? Date.now() + wait : 0;
+    persistQueue();
+  }
+
   let flushing = false;
   let identitySettled = true;
   let identityReady = Promise.resolve();
@@ -232,6 +266,7 @@
       identityReady.then(() => flush(keepalive));
       return;
     }
+    if (Date.now() < nextAttemptAt) return scheduleFlush(nextAttemptAt - Date.now());
     flushing = true;
     const batch = queue.slice(0, 25);
     const done = () => {
@@ -244,17 +279,14 @@
         body: JSON.stringify({ visitorId, sessionId, events: batch }),
         keepalive,
       })
-        .then((res) => {
-          if (res.ok) {
-            queue = queue.filter((event) => !batch.includes(event));
-            persistQueue();
-          }
-          // 一定要把回應讀完，否則瀏覽器可能一直佔著連線，讓 networkidle 與下一次 flush 卡住。
-          return res.text().catch(() => '');
+        .then(async (res) => {
+          const ack = await res.json().catch(() => ({}));
+          acknowledge(batch, res.status === 429 || res.status >= 500 || ack.retryable === true, Number(ack.retryAfter));
         })
-        .catch(() => {})
+        .catch(() => acknowledge(batch, true))
         .finally(done);
     } catch {
+      acknowledge(batch, true);
       done();
     }
   };
@@ -270,17 +302,17 @@
 
   const track = (type, details = {}) => {
     if (!enabled || !type) return;
-    const { sku = '', ...meta } = details || {};
+    const { sku = '', lines: _lines, ...meta } = details || {};
     queue.push({
-      eid: makeId('e'),
+      eid: trackingId(type, details),
       type: String(type),
       ts: Date.now(),
-      path: location.pathname,
+      path: type==='member_login'?'/'+meta.entryPoint:location.pathname,
       sku: String(sku || ''),
       meta,
       environment,
-      utm: { ...utm },
-      referrer: (document.referrer || '').slice(0, 240),
+      utm: type==='member_login'?{}:{ ...utm },
+      referrer: type==='member_login'?'':(document.referrer || '').split(/[?#]/)[0].slice(0,240),
     });
     if (queue.length > 60) queue = queue.slice(-60);
     persistQueue();
@@ -428,21 +460,37 @@
 
   /* ---------------------------------------------------------------- 頁面訪問 */
   identitySettled = false;
+  // The page ID is stable only for retries of this load. A new load is a new visit.
+  async function deliverVisit(url, options) {
+    for (let attempt=0; ; attempt++) {
+      try {
+        const reply=await fetch(url,options);
+        if (attempt>=2 || (reply.status!==429 && reply.status<500)) return reply;
+        if (reply.status===429 && Number(reply.headers?.get('Retry-After'))>2) return reply;
+        await reply.text().catch(()=>{});
+      } catch(error) {
+        if (attempt>=2 || options.signal.aborted) throw error;
+      }
+      if (options.signal.aborted) throw new Error('visit timeout');
+      await new Promise(done=>window.setTimeout(done,350*2**attempt));
+    }
+  }
   identityReady = (async () => {
     let timer = 0;
     try {
       const deviceKey = await getDeviceKey();
       const controller = new AbortController();
       timer = window.setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(`${apiBase}/api/public/visits`, {
+      const res = await deliverVisit(`${apiBase}/api/public/visits`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-Warehouse': '1' },
         body: JSON.stringify({
           visitorId,
           sessionId,
+          visitKey:makeId('p'),
           path: location.pathname,
-          referrer: document.referrer,
+          referrer: (document.referrer||'').split(/[?#]/)[0],
           language: navigator.language || '',
           deviceKey,
           environment,
@@ -467,8 +515,8 @@
       });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (validVisitorId(data.visitorId) && data.visitorId !== visitorId) {
-          // 伺服器用同 IP + 同裝置特徵找回既有訪客：改回原本的匿名 ID。
+        if (data.identityResolution === 'alias' && validVisitorId(data.visitorId) && data.visitorId !== visitorId) {
+          // 僅接受已存在的別名。裝置與網路相似不會改寫本機識別。
           visitorId = data.visitorId;
           window.MellowEngagement.visitorId = visitorId;
           writeStorage(localStorage, VISITOR_KEY, visitorId);
@@ -649,7 +697,7 @@
     try {
       const url = new URL(link.href, location.href);
       if (url.hostname !== 'order.saas.cab') return;
-      url.searchParams.set('vid', visitorId);
+      url.searchParams.delete('vid');
       url.searchParams.set('sid', sessionId);
       for (const [key, value] of Object.entries(utm)) {
         if (value && !url.searchParams.has(key)) url.searchParams.set(key, value);
