@@ -9,7 +9,8 @@
 
   const cleanSku = (sku) => String(sku || '').trim().toUpperCase();
   const cleanSize = (size) => String(size || '').trim().slice(0, 30);
-  const cleanShape = (shape) => String(shape || '').trim().slice(0, 30);
+  const currentShape = value => new Map([['細狗尖','細長尖'],['细狗尖','細長尖'],['長芭蕾','長梯'],['长芭蕾','長梯'],['开心果','開心果']]).get(value) || value;
+  const cleanShape = (shape) => currentShape(String(shape || '').trim().slice(0, 30));
   const cleanQty = (qty) => Math.max(1, Math.min(MAX_QTY, Math.round(Number(qty) || 1)));
   const keyOf = (item) => `${cleanSku(item.sku)}|${cleanSize(item.size)}|${cleanShape(item.shape)}`;
 

@@ -536,7 +536,7 @@
     state.ai = null;
     state.q = params.get('q') || '';
     state.category = params.get('category') || '';
-    state.shape = params.get('shape') || '';
+    state.shape = window.NailShapePicker.labelFor(params.get('shape'),JSON.parse(document.getElementById('shopSearchCatalog').textContent).taxonomy.shapes);
     state.price = params.get('price') || '';
     state.sort = params.get('sort') || 'featured';
     state.primaryTags = new Set(

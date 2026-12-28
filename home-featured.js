@@ -197,7 +197,6 @@
 
   for (const [gridId, poolId] of [
     ['featuredGrid', 'featuredPool'],
-    ['newArrivalsGrid', 'newArrivalsPool'],
   ]) {
     initCarousel(document.getElementById(gridId), document.getElementById(poolId));
   }

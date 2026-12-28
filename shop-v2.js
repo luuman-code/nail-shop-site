@@ -56,6 +56,7 @@
   for (const family of taxonomy.colorFamilies || []) {
     if (!tagById.has(family.id)) tagById.set(family.id, { id: family.id, label: family.label, facet: 'color' });
   }
+  const shapePicker = window.NailShapePicker.create(taxonomy.shapes);
   const shapeById = new Map((taxonomy.shapes || []).map((shape) => [shape.id, shape]));
   const categoryById = new Map((taxonomy.categories || []).map((category) => [category.id, category]));
   const families = (taxonomy.colorFamilies || []).slice();
@@ -218,7 +219,7 @@
   function conditionChips(query) {
     const chips = [];
     for (const id of query.hard?.categoryIds || []) chips.push(`分類：${categoryLabel(id)}`);
-    for (const id of query.hard?.shapeIds || []) chips.push(`甲型：${shapeLabel(id)}`);
+    for (const row of shapePicker.chips(query.hard?.shapeIds)) chips.push('甲型：' + row.label);
     if (query.hard?.priceMin != null || query.hard?.priceMax != null) chips.push(`價格：${priceRange(query)}`);
     for (const facet of facets) {
       const spec = query.facets?.[facet.id];
@@ -551,10 +552,7 @@
 
   function syncInputs() {
     if (input.search && input.search.value !== state.q) input.search.value = state.q;
-    if (input.shape) {
-      const shapes = state.query.hard.shapeIds;
-      input.shape.value = shapes.length === 1 ? shapes[0] : '';
-    }
+    shapePicker.sync(state.query.hard.shapeIds);
     if (input.sort) input.sort.value = state.query.sort || 'featured';
     if (input.price) {
       input.price.querySelectorAll('option[data-custom-price]').forEach((option) => option.remove());
@@ -571,12 +569,13 @@
 
   function setupShapeOptions() {
     if (!input.shape) return;
-    input.shape.replaceChildren(
-      el('option', { value: '' }, '全部甲型'),
-      ...(taxonomy.shapes || [])
-        .filter((shape) => shape.status !== 'deprecated' && shape.id !== 'shape-unknown')
-        .map((shape) => el('option', { value: shape.id }, shape.label)),
-    );
+    shapePicker.attach(input.shape, (ids, value) => {
+      state.query.hard.shapeIds = ids;
+      markManual();
+      state.page = 1;
+      render();
+      track('filter', { dimension:'shape', value, contractVersion:2 });
+    });
     const label = input.category?.closest('.shop-filter');
     if (label) { label.style.display = 'none'; label.parentElement.classList.add('is-v2'); }
   }
@@ -811,9 +810,9 @@
         render();
       }));
     }
-    for (const id of state.query.hard.shapeIds) {
-      nodes.push(chip(`甲型：${shapeLabel(id)}`, () => {
-        state.query.hard.shapeIds = state.query.hard.shapeIds.filter((value) => value !== id);
+    for (const row of shapePicker.chips(state.query.hard.shapeIds)) {
+      nodes.push(chip('甲型：' + row.label, () => {
+        state.query.hard.shapeIds = state.query.hard.shapeIds.filter((value) => !row.ids.includes(value));
         markManual();
         state.page = 1;
         render();
@@ -1301,13 +1300,6 @@
       event.preventDefault();
       commit();
     });
-    input.shape?.addEventListener('change', () => {
-      state.query.hard.shapeIds = input.shape.value ? [input.shape.value] : [];
-      markManual();
-      state.page = 1;
-      render();
-      track('filter', { dimension: 'shape', value: input.shape.value, contractVersion: 2 });
-    });
     input.price?.addEventListener('change', () => {
       const value = input.price.value;
       const [min, max] = value ? value.split('-').map(Number) : [null, null];
@@ -1340,7 +1332,7 @@
     for (const facet of facets) {
       for (const id of state.query.facets[facet.id].tags) labels.push(tagLabel(id));
     }
-    if (state.query.hard.shapeIds.length) labels.push(shapeLabel(state.query.hard.shapeIds[0]));
+    if (state.query.hard.shapeIds.length) labels.push(shapePicker.chips(state.query.hard.shapeIds).map(row=>row.label).join("、"));
     if (state.query.hard.priceMin != null || state.query.hard.priceMax != null) labels.push(priceRange(state.query));
     if (labels.length) return [...new Set(labels)].slice(0, 2).join('・').slice(0, 40);
     if (state.aiInfo) return 'AI 搜尋';

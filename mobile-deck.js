@@ -59,8 +59,9 @@
     searchData = null;
   }
   const bootParams = new URLSearchParams(location.search);
+  const arrivalMode = /^\d{4}-\d{2}-\d{2}$/.test(bootParams.get('arrival')) && !!catalog.arrival?.day;
   const bootLegacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
-  const isV2 =
+  const isV2 = arrivalMode ||
     bootParams.get('qv') === '2' ||
     (bootParams.get('qv') !== '1' && !bootLegacyKeys.some((key) => bootParams.has(key)));
   const V2_FACETS = ['color', 'style', 'motif', 'technique', 'finish', 'occasion'];
@@ -87,6 +88,7 @@
   for (const family of v2Taxonomy.colorFamilies || []) {
     if (!v2TagById.has(family.id)) v2TagById.set(family.id, { id: family.id, label: family.label, facet: 'color' });
   }
+  const shapePicker = window.NailShapePicker.create(v2Taxonomy.shapes);
   const v2ShapeById = new Map((v2Taxonomy.shapes || []).map((shape) => [shape.id, shape]));
   const v2CategoryById = new Map((v2Taxonomy.categories || []).map((category) => [category.id, category]));
   const v2FacetLabel = (id) => v2FacetList.find((facet) => facet.id === id)?.label || id;
@@ -376,7 +378,7 @@
   }
 
   function readStateFromUrl() {
-    const params = new URLSearchParams(location.search);
+    const params = new URLSearchParams(arrivalMode ? '' : location.search);
     const next = emptyState();
     if (isV2) {
       next.q = (params.get('q') || '').slice(0,80);
@@ -410,7 +412,7 @@
     }
     next.q = params.get('q') || '';
     next.category = params.get('category') || '';
-    next.shape = params.get('shape') || '';
+    next.shape = window.NailShapePicker.labelFor(params.get('shape'),v2Taxonomy.shapes);
     next.price = params.get('price') || '';
     next.sort = params.get('sort') || 'featured';
     next.primaryTags = new Set(params.getAll('primary').flatMap((value) => value.split('|')).filter(Boolean));
@@ -470,9 +472,10 @@
           }
         }
       }
+      if (arrivalMode) params.set('arrival',catalog.arrival.day);
       if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
       const incoming = new URLSearchParams(location.search);
-      if (incoming.get('qv') === '1') params.set('qv', '1');
+      if (!arrivalMode && incoming.get('qv') === '1') params.set('qv', '1');
       for (const key of [
         'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
         'fbclid', 'gclid', 'igshid', 'igsh', 'msclkid', 'ttclid',
@@ -566,6 +569,9 @@
   }
 
   function getFiltered() {
+    if (arrivalMode) {
+      return catalog.arrival.skus.map(sku=>bySku.get(cleanSku(sku))).filter(entry=>entry?.item?.sellable);
+    }
     if (isV2) {
       return engine.searchV2(entries, state.query);
     }
@@ -631,6 +637,7 @@
       peekSku = timeline[timelineIndex + 1];
       return;
     }
+    if (arrivalMode) { peekSku = timeline.length > 1 ? timeline[0] : ''; return; }
     const excluded = new Set([...timeline.slice(-5), currentSku].filter(Boolean));
     peekSku = pickRandomSku(excluded);
   }
@@ -685,6 +692,10 @@
     if (timelineIndex < timeline.length - 1) {
       timelineIndex += 1;
       currentSku = timeline[timelineIndex];
+    } else if (arrivalMode) {
+      timelineIndex = 0;
+      currentSku = timeline[0];
+      showToast('從第一款重新逛');
     } else {
       const next = peekSku || pickRandomSku(new Set([...timeline.slice(-5), currentSku]));
       if (!next) {
@@ -742,6 +753,7 @@
   }
 
   function goNew() {
+    if (arrivalMode) return;
     if (!filtered.length || animating) return;
     if (currentCardBoxBusy()) return;
     const fromSku = isBoxEntry(currentSku) ? '' : currentSku;
@@ -1169,6 +1181,7 @@
   }
 
   function maybeSpawnCardBox() {
+    if (arrivalMode) return;
     if (!initialized || cardBoxSpawned || cardBoxAttempted) return false;
     if (!filtered.length || timeline.length < 1) return false;
     if (!canSpawnCardBox()) return false;
@@ -1511,6 +1524,15 @@
     }
     const result = $('cardResultCount');
     if (result) result.textContent = resultCount ? `找到 ${resultCount} 款` : '0 款';
+    if (arrivalMode) {
+      const day = catalog.arrival.day;
+      const today = new Date(Date.now()+28800000).toISOString().slice(0,10);
+      $('cardBatchTitle').textContent = (day===today?'今日上新':'最近上新') + ' · ' + day.slice(5).replace('-','/');
+      const atEnd = resultCount && timelineIndex === resultCount - 1;
+      if (resultCount) result.textContent = (atEnd ? '最後一款  ' : '') + (timelineIndex + 1) + ' / ' + resultCount;
+      $('cardApp').style.setProperty('--batch-progress',resultCount ? (timelineIndex+1)*100/resultCount+'%' : '0%');
+      $('cardNextBtn').textContent = atEnd ? '逛全店 →' : '下一款 →';
+    }
     updateV2MetaActions();
     const active = $('cardActiveChips');
     if (active) {
@@ -1553,7 +1575,7 @@
     const next = $('cardNextBtn');
     if (next) next.disabled = !initialized || !filtered.length;
     const newBtn = $('cardNew');
-    if (newBtn) newBtn.hidden = !initialized || !filtered.length || timelineIndex >= timeline.length - 1;
+    if (newBtn) newBtn.hidden = arrivalMode || !initialized || !filtered.length || timelineIndex >= timeline.length - 1;
     syncUrl();
   }
 
@@ -1563,8 +1585,8 @@
       for (const id of source.query.hard.categoryIds) {
         chips.push({ kind: 'v2-category', label: `分類：${v2CategoryLabel(id)}` });
       }
-      for (const id of source.query.hard.shapeIds) {
-        chips.push({ kind: 'v2-shape', tagId: id, label: `甲型：${v2ShapeLabel(id)}` });
+      for (const item of shapePicker.chips(source.query.hard.shapeIds)) {
+        chips.push({ kind:'v2-shape', tagId:item.ids[0], ids:item.ids, label:'甲型：'+item.label });
       }
       if (source.query.hard.priceMin != null || source.query.hard.priceMax != null) {
         chips.push({ kind: 'v2-price', label: `價格：${v2PriceRange(source.query)}` });
@@ -1635,7 +1657,7 @@
       } else if (chip.kind === 'v2-category') {
         source.query.hard.categoryIds = [];
       } else if (chip.kind === 'v2-shape') {
-        source.query.hard.shapeIds = source.query.hard.shapeIds.filter((id) => id !== chip.tagId);
+        source.query.hard.shapeIds = source.query.hard.shapeIds.filter((id) => !(chip.ids || [chip.tagId]).includes(id));
       } else if (chip.kind === 'v2-price') {
         source.query.hard.priceMin = null;
         source.query.hard.priceMax = null;
@@ -2659,15 +2681,14 @@
       category?.closest('.mcard-grid4')?.classList.add('is-v2');
       const footerClear = $('cardSearchClear');
       if (footerClear) footerClear.hidden = true;
-      const shape = $('cardSearchShape');
-      if (shape) {
-        shape.replaceChildren(
-          h('option', { value: '' }, '全部甲型'),
-          ...(v2Taxonomy.shapes || [])
-            .filter((row) => row.status !== 'deprecated' && row.id !== 'shape-unknown')
-            .map((row) => h('option', { value: row.id }, row.label)),
-        );
-      }
+      shapePicker.attach($('cardSearchShape'), ids => {
+        if (!searchDraft) return;
+        searchDraft.query.hard.shapeIds = ids;
+        searchDraft.aiInfo = null;
+        searchDraft.showSimilar = false;
+        renderSearchTags();
+        renderSearchPreview();
+      });
       const price = $('cardSearchPrice');
       if (price) {
         price.replaceChildren(
@@ -2720,11 +2741,7 @@
     if (!searchDraft) return;
     if (isV2) {
       if ($('cardSearchQ')) $('cardSearchQ').value = searchDraft.q;
-      if ($('cardSearchShape')) {
-        $('cardSearchShape').value = searchDraft.query.hard.shapeIds.length === 1
-          ? searchDraft.query.hard.shapeIds[0]
-          : '';
-      }
+      shapePicker.sync(searchDraft.query.hard.shapeIds);
       if ($('cardSearchPrice')) {
         const value = v2PriceRange(searchDraft.query);
         const select = $('cardSearchPrice');
@@ -2775,7 +2792,7 @@
   function v2ConditionLabels(query) {
     const lines = [];
     for (const id of query.hard.categoryIds) lines.push(`分類：${v2CategoryLabel(id)}`);
-    for (const id of query.hard.shapeIds) lines.push(`甲型：${v2ShapeLabel(id)}`);
+    for (const item of shapePicker.chips(query.hard.shapeIds)) lines.push('甲型：'+item.label);
     if (query.hard.priceMin != null || query.hard.priceMax != null) {
       lines.push(`價格：NT$${query.hard.priceMin ?? 0}–${query.hard.priceMax ?? '不限'}`);
     }
@@ -3420,14 +3437,6 @@
       if ($('cardFacetDialog')?.open) closeDialog($('cardFacetDialog'));
     });
     if (isV2) {
-      $('cardSearchShape')?.addEventListener('change', (event) => {
-        if (!searchDraft) return;
-        searchDraft.query.hard.shapeIds = event.currentTarget.value ? [event.currentTarget.value] : [];
-        searchDraft.aiInfo = null;
-        searchDraft.showSimilar = false;
-        renderSearchTags();
-        renderSearchPreview();
-      });
       $('cardSearchPrice')?.addEventListener('change', (event) => {
         if (!searchDraft) return;
         const [min, max] = event.currentTarget.value
@@ -3843,6 +3852,7 @@
 
   function applyCatalogUpdate(next) {
     if (!next?.version || next.version === catalog.version) return;
+    if (arrivalMode && (!next.arrival?.day || !Array.isArray(next.arrival.skus))) return;
     const oldCurrent = currentSku;
     const oldIndex = timelineIndex;
     catalog = next;
@@ -4012,7 +4022,10 @@
     $('cardFilterOpen')?.addEventListener('click', () => openSearch('filter'));
     $('cardMenuButton')?.addEventListener('click', () => openDialog($('cardMenu')));
     $('cardPrev')?.addEventListener('click', () => animateNavigate('left', 'button'));
-    $('cardNextBtn')?.addEventListener('click', () => animateNavigate('right', 'button'));
+    $('cardNextBtn')?.addEventListener('click', () => {
+      if (arrivalMode && timelineIndex===timeline.length-1) return location.assign('/shop/cards/');
+      animateNavigate('right', 'button');
+    });
     $('cardNew')?.addEventListener('click', goNew);
     $('cardEmptySearch')?.addEventListener('click', () => openSearch('empty'));
     $('cardEmptyClear')?.addEventListener('click', clearAllFilters);
@@ -4075,6 +4088,12 @@
       /* 本機預覽仍可用；正式站會由 engagement 建立 visitor */
     }
     initTheme();
+    if (arrivalMode) {
+      $('cardApp').classList.add('is-arrival');
+      $('cardArrivals').hidden = false;
+      if (bootParams.get('arrival') !== catalog.arrival.day) showToast('已切換至最新一批款式');
+      document.addEventListener('visibilitychange',()=>{if(!document.hidden && initialized) renderChrome();});
+    }
     buildEngine();
     readStateFromUrl();
     populateSearchOptions();

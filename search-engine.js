@@ -18,7 +18,7 @@
     ['说', '說'], ['么', '麼'], ['样', '樣'], ['种', '種'], ['满', '滿'], ['欢', '歡'], ['双', '雙'],
     ['边', '邊'], ['带', '帶'], ['体', '體'], ['软', '軟'], ['浅', '淺'], ['深', '深'], ['浓', '濃'],
     ['淡', '淡'], ['叠', '疊'], ['绘', '繪'], ['饰', '飾'], ['装', '裝'], ['感', '感'], ['觉', '覺'],
-    ['圆', '圓'], ['椭', '橢'], ['预', '預'], ['雾', '霧'], ['办', '辦'], ['属', '屬'], ['礼', '禮'],
+    ['开','開'], ['圆', '圓'], ['椭', '橢'], ['预', '預'], ['雾', '霧'], ['办', '辦'], ['属', '屬'], ['礼', '禮'],
     ['树', '樹'], ['黄', '黃'], ['纯', '純'], ['帮', '幫'], ['内', '內'], ['块', '塊'], ['两', '兩'],
     ['开', '開'], ['无', '無'], ['号', '號'], ['码', '碼'], ['场', '場'], ['艺', '藝'], ['确', '確'],
     ['认', '認'], ['项', '項'], ['筛', '篩'], ['选', '選'], ['经', '經'], ['链', '鏈'], ['钉', '釘'],
@@ -180,7 +180,7 @@
         shapeAliases.set(normalizeText(alias), String(shape.id));
       }
     }
-    const resolveShapeId = (value) => shapeAliases.get(normalizeText(value)) || '';
+    const resolveShapeId = (value) => shapeAliases.get(normalizeText(value)) || shapeAliases.get(normalizeText(value).replace(/\s+/g, '')) || '';
     return {
       raw,
       tags,
@@ -302,12 +302,17 @@
     shapeGroup(['豆豆', '豆豆款'], /豆豆/);
     shapeGroup(['橢圓', '橢圓形', '橢圓甲'], /橢圓/);
     shapeGroup(['圓甲', '圓形'], /圓|豆豆/);
-    shapeGroup(['梯形', '梯型'], /梯/);
+    shapeGroup(['梯形', '梯型', '梯形甲', '芭蕾甲型'], /梯|T|芭蕾/);
+    shapeGroup(['T型','T形','T型甲','T形甲'], /T/);
+    shapeGroup(['水滴形','水滴甲','水滴型'], /水滴/);
+    shapeGroup(['細尖','細尖甲'], /細狗尖|細長尖/);
+    shapeGroup(['芭蕾','芭蕾甲'], /芭蕾/);
     shapeGroup(['尖甲', '尖形'], /尖/);
     shapeGroup(['杏仁', '杏仁形'], /杏仁/);
     for (const shape of shapes) {
       for (const label of [shape.label, ...(shape.aliases || [])]) {
         remember(label, { kind: 'shape', ids: [shape.id] });
+        if (label.includes('T')) remember(label.replace('T',' T'), {kind:'shape',ids:[shape.id]});
         if (!label.endsWith('甲')) remember(label+'甲', { kind: 'shape', ids: [shape.id] });
       }
     }
