@@ -546,7 +546,7 @@
           <button class="community-button community-button--primary community-button--full" type="button" data-save-profile>完成設定</button>
         </section>
         <p class="community-modal__fine">
-          不強制手機號碼、真實姓名、生日或地址。社區會員登入不等於商品訂單成立；購物仍可訪客結帳。
+          不強制手機號碼、真實姓名、生日或地址。購物結帳時會使用已驗證的會員信箱，下單前仍須確認訂單。
         </p>
       </div>`;
     document.body.append(overlay);

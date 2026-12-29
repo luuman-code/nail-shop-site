@@ -79,57 +79,147 @@
      }).catch(e=>d.append(line(e.message)));
    })
  }
- let channel='email',done='',until=0;
- const email=$('buyerEmail');
- window.OrderCare={channel:()=>channel,confirmAction,ready(){
-   const paypal=document.querySelector('input[name="pay"]:checked')?.value==='paypal';
-   if(channel==='member'||(channel==='phone'&&!paypal))return true;
-   if(channel==='email'&&done&&done===email.value.trim().toLowerCase()&&Date.now()<until)return true;
-   if(done&&Date.now()>=until)window.OrderCare.reset?.();const notice=$('care-verify-error');
-   if(notice){notice.textContent=paypal?'付款前請先完成 Email 驗證。':'請先驗證聯絡信箱，或選擇電話回撥。';notice.scrollIntoView({block:'center',behavior:'smooth'})}
-   return false;
- }};
- function checkout(){
-   const wrapper=email.parentElement,host=node('div','care-panel');
-   wrapper.after(host);wrapper.hidden=true;wrapper.style.display='none';
-   const title=node('h3','','訂單聯絡方式'),description=line('遇到缺貨或交期調整時使用，無需註冊。');
-   const tabs=node('div','care-row care-tabs'),emailPanel=node('div','care-verify'),note=line(),alert=msg();alert.id='care-verify-error';
-   let mailTab,phoneTab,memberTab;
-   email.setAttribute('aria-label','訂單聯絡信箱');email.classList.add('care-input');
-   host.append(title,description,tabs,emailPanel,note,alert);
-   const show=mode=>{
-     channel=mode;alert.textContent='';
-     const phone=mode==='phone',member=mode==='member';emailPanel.hidden=phone||member;email.disabled=phone||member;
-     for(const [k,el] of Object.entries({email:mailTab,phone:phoneTab,member:memberTab}))el?.setAttribute('aria-pressed',String(mode===k));
-     note.textContent=phone?'先登記，店主將致電核對。確認前不會安排備貨。':member?'使用目前登入的已驗證信箱接收訂單通知。':'';
-   };
-   mailTab=button('Email 驗證',()=>show('email'));phoneTab=button('電話回撥',()=>show('phone'));tabs.append(mailTab,phoneTab);
-   const content=node('div','care-card light');emailPanel.append(content);
-   const success=node('div','care-ok','✓ 信箱已驗證');success.hidden=true;
-   const part=otp(content,()=>{
-     if(!email.value.trim()||!email.validity.valid){email.focus();throw Error('請輸入正確的 Email。')}
-     return {purpose:'checkout',email:email.value.trim().toLowerCase()}
-   },d=>{
-     if(d.email!==email.value.trim().toLowerCase())throw Error('信箱已變更，請重新驗證。');
-     done=d.email;until=Date.now()+14*60000;alert.textContent='';success.hidden=false;part.row.hidden=part.send.hidden=part.tip.hidden=true;
-   });
-   content.insertBefore(btnRow(email,part.send),part.tip);content.append(success);
-   function resetVerification(){
-     done='';success.hidden=true;part.pin.value='';part.row.hidden=part.send.hidden=part.tip.hidden=false;
+ const checkoutHost=$('checkoutMember'), isDirect=location.pathname==='/order.html';
+ const purchasePage=checkoutHost?(isDirect?'direct':'checkout'):'orders';
+ const authBase=endpoint+'/api/public/community/auth/';
+ const returnResult=new URLSearchParams(location.search).get('google')||window.mncLoginResult;
+ const embedded=/FBAN|FBAV|FB_IAB|Instagram|Line\/|; wv\)/i.test(navigator.userAgent);
+ let account=null,hit=0;
+ async function auth(action,data,csrf=''){
+   const response=await fetch(authBase+action,{method:'POST',credentials:'include',cache:'no-store',redirect:'error',
+     headers:{'Content-Type':'application/json','X-Warehouse':'1',...(csrf?{'X-Community-CSRF':csrf}:{})},
+     body:JSON.stringify(data),signal:AbortSignal.timeout(22000)});
+   const result=await response.json().catch(()=>null);
+   if(!response.ok||!result)throw Error(result?.error||'暫時無法登入，請稍後再試。');
+   return result;
+ }
+ const report=(el,e)=>{el.textContent=e instanceof TypeError||e?.name==='TimeoutError'?'連線中斷，請稍後重試。':e.message};
+ function saveCart(){
+   if(!checkoutHost)return;
+   const query=new URLSearchParams(),current=new URLSearchParams(location.search);
+   for(const key of ['items','source','pay','sku','qty','size','shape'])if(current.has(key))query.set(key,current.get(key));
+   if(isDirect){
+     const items=Array.from(document.querySelectorAll('#items .pub__item'),row=>
+       ['sku','size','qty','shape'].map(k=>row.querySelector('.item-'+k)?.value||''));
+     if(items.length)query.set('items',items.filter(r=>r[0]).map(r=>r.join('|')).join(','));
    }
-   window.OrderCare.reset=resetVerification;
-   document.addEventListener('visibilitychange',()=>{if(done&&Date.now()>=until)resetVerification()});
-   email.addEventListener('input',()=>{done='';success.hidden=true;part.pin.value='';part.row.hidden=part.send.hidden=part.tip.hidden=false;part.notice.textContent='';part.tip.textContent=''});
-   const adapt=()=>{
-    const pp=document.querySelector('input[name="pay"]:checked')?.value==='paypal';
-    phoneTab.hidden=pp;if(pp&&channel==='phone')show('email');
-    description.textContent=pp?'付款前請驗證信箱。':'缺貨或交期變動時使用，不需要加入會員。';
-   };
-   document.querySelectorAll('[name="pay"]').forEach(r=>r.addEventListener('change',adapt));
-   show('email');adapt();
-   api('init').then(data=>{
-     if(data.member){memberTab=button('使用 '+data.member,()=>show('member'));tabs.prepend(memberTab)}
-   }).catch(e=>alert.textContent=e.message);
+   const pay=document.querySelector('input[name=pay]:checked')?.value;if(pay)query.set('pay',pay);
+   const fields={};
+   for(const id of ['platform','storeCode','storeName','buyerName','buyerPhone','note'])if($(id))fields[id]=$(id).value;
+   try{
+     sessionStorage.setItem('mnc-checkout-return',JSON.stringify({at:Date.now(),path:location.pathname,query:query.toString(),fields}));
+   }catch{throw Error('瀏覽器無法暫存結帳資料，請使用 Email 驗證碼。')}
+ }
+ function notice(text,url){
+   const a=node('a','',text);a.href=url;a.target='_blank';a.rel='noopener';return a;
+ }
+ function accountBox(host,info){
+   const msgBox=msg();msgBox.id='care-verify-error';
+   const header=node('div','care-heading');
+   host.replaceChildren(header);
+   if(info.member&&info.memberKey){
+     header.append(node('strong','care-identity','✓ '+info.member),button('切換帳號',async()=>{
+       if(!confirm('登出目前的會員並切換帳號？'))return;
+       await auth('logout',{},info.csrf);
+       account=null;
+       if(!checkoutHost){location.replace('/order-status/');return}
+       await loadAccount(host);
+     },'quiet'));
+     host.append(line(checkoutHost?'已登入，訂單和重要通知會連結此信箱。':'已登入，可查看此會員的訂單。'),msgBox);
+     return;
+   }
+   header.append(node('h3','',checkoutHost?'驗證聯絡信箱':'登入查看會員訂單'));
+   const hint=line('首次驗證會自動加入會員，下次可直接使用。');
+   if(checkoutHost)hint.textContent='接收缺貨、交期等重要通知。首次驗證會自動建立會員。';
+   host.append(hint);
+   if(info.google&&!embedded){
+     const google=button('使用 Google 帳戶登入',async()=>{
+       msgBox.textContent='';
+       try{
+         saveCart();
+         const {url}=await auth('google/start',{page:purchasePage});
+         if(new URL(url).origin!=='https://accounts.google.com')throw Error('Google 登入暫時無法使用。');
+         location.assign(url);
+       }catch(e){try{sessionStorage.removeItem('mnc-checkout-return')}catch{}report(msgBox,e)}
+     },'member-google');
+     const mark=node('img');mark.width=20;mark.height=20;mark.alt='';mark.src='/google-g.svg';
+     google.prepend(mark);host.append(google);
+   }
+   if(info.google&&embedded)host.append(line('可直接使用 Email 驗證碼。想用 Google 登入，請在 Safari 或 Chrome 開啟。'));
+   if(info.email){
+     if(info.google&&!embedded)host.append(node('div','member-divider','或使用 Email'));
+     const form=node('div','member-otp'),mail=field('聯絡信箱','常用 Email','email');
+     mail.id='buyerEmail';mail.autocomplete='email';mail.autocapitalize='none';mail.maxLength=200;mail.spellcheck=false;
+     const pin=field('會員登入驗證碼','輸入 6 位驗證碼');pin.autocomplete='one-time-code';pin.inputMode='numeric';pin.maxLength=6;
+     const tip=line('');tip.setAttribute('role','status');
+     let sent='',working=false;
+     const verify=button('完成驗證',async()=>{
+       if(working)return;
+       const code=pin.value.trim();msgBox.textContent='';
+       if(sent!==mail.value.trim().toLowerCase()||!/^\d{6}$/.test(code)){msgBox.textContent='請輸入信件中的 6 位驗證碼。';pin.focus();return}
+       working=true;mail.readOnly=pin.readOnly=true;
+       try{
+         await auth('verify-code',{email:sent,code});
+         pin.value='';
+         if(!checkoutHost){location.replace('/order-status/');return}
+         await loadAccount(host,true);
+       }catch(e){report(msgBox,e)}finally{working=false;mail.readOnly=pin.readOnly=false}
+     },'primary');
+     const row=btnRow(pin,verify);row.hidden=true;
+     const send=button('寄送驗證碼',async b=>{
+       if(working)return;
+       msgBox.textContent='';
+       const email=mail.value.trim().toLowerCase();
+       if(!email||!mail.validity.valid||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){msgBox.textContent='請確認 Email 格式。';mail.focus();return}
+       working=true;mail.readOnly=true;b.textContent='寄送中…';
+       try{
+         await auth('request-code',{email});sent=email;row.hidden=false;pin.value='';
+         tip.textContent='請查看信箱，驗證碼 10 分鐘內有效。';pin.focus();
+         b.dataset.waiting='1';
+         let seconds=60;b.textContent='60 秒後重寄';
+         const timer=setInterval(()=>{
+           if(!b.isConnected||--seconds<=0){clearInterval(timer);delete b.dataset.waiting;b.disabled=false;b.textContent='重新寄送';return}
+           b.textContent=seconds+' 秒後重寄';
+         },1000);
+       }catch(e){report(msgBox,e);b.textContent='重新寄送'}finally{mail.readOnly=false;working=false}
+     });
+     mail.oninput=()=>{if(sent&&mail.value.trim().toLowerCase()!==sent){row.hidden=true;pin.value='';tip.textContent='信箱已變更，請重新寄送驗證碼。';sent=''}};
+     for(const [i,b] of [[mail,send],[pin,verify]])i.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();b.click()}};
+     form.append(btnRow(mail,send),tip,row);host.append(form);
+   }else if(!info.google||embedded)msgBox.textContent='目前無法在此瀏覽器登入，請稍後重試或使用其他瀏覽器。';
+   const terms=line('繼續即表示同意');const root=isDirect?'https://shop.saas.cab':'';
+   terms.append(notice('會員條款',root+'/terms/'),'及',notice('隱私權政策',root+'/privacy/'),'，並在此瀏覽器保持登入。');
+   host.append(msgBox,terms);
+ }
+ async function loadAccount(host,verified=false){
+   const seq=++hit;
+   try{
+     const info=await api('checkout-session');
+     if(seq!==hit)return;
+     account=info;accountBox(host,info);
+     const google=window.mncLoginResult||returnResult;
+     if(!info.member&&(verified||google)){
+       host.querySelector('.care-error').textContent=google==='cancel'&&!verified?'已取消 Google 登入，可改用 Email。':verified||google==='ok'?'無法保存登入，請允許 Cookie 後重試。':'登入未完成，請重新登入或改用 Email。';
+     }
+   }catch(e){
+     if(seq!==hit)return;account=null;
+     host.replaceChildren(line('暫時無法確認登入狀態，請檢查網路。'),button('重新連線',()=>loadAccount(host)));
+   }
+ }
+ window.OrderCare={confirmAction,contact:()=>({contactChannel:'member',memberKey:account?.memberKey||''}),
+   resume:no=>api('resume',{no}),
+   reset:()=>{if(checkoutHost){account=null;return loadAccount(checkoutHost)}},
+   ready(){
+     if(account?.memberKey&&account.member)return true;
+     const box=$('care-verify-error');if(box)box.textContent='請先用 Google 或 Email 驗證碼登入。';
+     checkoutHost?.scrollIntoView({block:'center',behavior:'smooth'});return false;
+   }};
+ if(checkoutHost){
+   loadAccount(checkoutHost);
+   window.addEventListener('pageshow',e=>{if(e.persisted)window.OrderCare.reset()});
+   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&account?.memberKey)api('checkout-session').then(info=>{
+      if(info.memberKey!==account?.memberKey)window.OrderCare.reset();
+   }).catch(()=>{})});
  }
  function recover(panel){
    const form=node('div','care-card'),no=field('登記編號','完整登記編號'),mail=field('原訂單聯絡信箱','下單時已驗證的信箱','email');
@@ -141,7 +231,7 @@
      return {no:no.value.trim(),channel:choice.value,email:mail.value.trim(),purpose:'restore'};
    },()=>location.reload());
    choice.onchange=()=>{const on=choice.value==='phone';mail.hidden=on;part.phone(on)};
-   form.append(line('舊單沒有驗證過信箱時，請選「電話核對碼」，由店主回撥原手機確認。'));
+   form.append(line('新訂單請登入下單會員。舊單若無已驗證信箱，請選「使用電話核對碼」，由店主回撥原留手機。'));
    panel.append(form);
  }
  const statusNames={scheduled:'等待未讀提醒',read:'已讀，略過寄信',accepted:'郵件服務已接受',delivered:'已送達',failed:'寄送失敗',retry:'準備重寄',call:'需電話聯絡',stopped:'已停止提醒',sending:'寄送中'};
@@ -151,9 +241,14 @@
    const recoverArea=node('div');recoverArea.hidden=true;recover(recoverArea);
    const toggle=button('換手機或取回舊單',()=>{recoverArea.hidden=!recoverArea.hidden;if(!recoverArea.hidden)recoverArea.querySelector('input').focus()});
    const banner=node('div','care-heading');banner.append(node('h3','','可查看的訂單'),toggle);
-   host.append(banner,recoverArea);
+   const login=node('div','member-area');
+   const openLogin=button('登入查看會員訂單',async()=>{openLogin.hidden=true;await loadAccount(login)});
+   host.append(banner,recoverArea,openLogin,login);
+   if(returnResult){openLogin.hidden=true;await loadAccount(login)}
+
    const data=await api('init');
-   if(!data.orders.length){host.append(line('這個瀏覽器還沒有訂單。換過手機或瀏覽器？請選「換手機或取回舊單」。'));return}
+   if(data.member&&!returnResult){openLogin.hidden=true;await loadAccount(login)}
+   if(!data.orders.length){host.append(line(data.member?'此帳號目前沒有可查看的訂單。':'會員訂單請先登入。舊單可選「換手機或取回舊單」。'));return}
    for(const o of data.orders){
      const card=node('section','care-card'),t=o.request;
      card.append(node('b','',o.no),line(o.product));
@@ -249,7 +344,7 @@
    load().catch(e=>error(link,e.message));
    setInterval(()=>{if(!document.hidden&&!panel.hidden)load().catch(()=>tip.textContent='連線中斷，請更新。')},6000);
  }
- if(email)checkout();
+
  if($('care-access'))access().catch(e=>$('care-access').append(line(e.message)));
  if($('od-hub')){
     fetch('/api/whoami',{cache:'no-store',headers:{'X-Warehouse':'1'}})

@@ -58,7 +58,7 @@
       for(const block of document.querySelectorAll('.od-contact')){
         const r=labels.get(block.dataset.no);
         if(block.closest('.mc-status-target')&&!r&&!counts.all){
-          block.querySelector('.od-extra').textContent='請使用原下單瀏覽器或訂單取回碼。舊訂單若未開通留言，可改用下方 Facebook 或 Email。';
+          block.querySelector('.od-extra').textContent='按下方按鈕開啟對話。會員訂單請先登入，舊單可用原裝置或核對後取回。';
           block.querySelector('strong').textContent='需要聯絡客服嗎？';
         }
         block.querySelector('.od-go').textContent=r?.unread?'查看客服新回覆':r?.latest?'繼續訂單對話':'直接留言給客服';
@@ -113,7 +113,13 @@
     header(frame,'訂單留言',()=>showList());const id=revision;
     frame.append(node('div','od-empty','載入中…'));
     try{
-      await api('thread',{no});
+      try{await api('thread',{no})}
+      catch(err){
+        if(err.status!==403||!window.OrderCare?.resume||!document.getElementById('care-access'))throw err;
+        // On a new device only the order service may grant a chat after checking the signed-in member.
+        try{await window.OrderCare.resume(no)}catch{throw err}
+        await api('thread',{no});
+      }
       if(id===revision&&frame.isConnected){personalize();showChat(no)}
     }catch(e){
       if(id!==revision)return;
@@ -170,7 +176,7 @@
     const panel=node('div','od od-contact');panel.dataset.no=no;
     const cta=button('',()=>enter(no),'od-btn od-primary od-contact-btn');
     cta.append(icon('chat'),node('span','od-go','直接留言給客服'));
-    panel.append(node('strong','','這筆訂單，隨時可以問我們'),node('div','od-extra','不用登入或加好友。遇到缺貨、換款或交期變動，我們也會在這裡留言。'),cta,
+    panel.append(node('strong','','這筆訂單，隨時可以問我們'),node('div','od-extra','遇到缺貨、換款或交期變動，我們會在這裡留言。'),cta,
       node('div','od-note','請回「我的訂單」查看回覆。一般留言不另寄信。需要你確認時，會視情況寄送提醒到已驗證信箱。'));
     const old=node('details','od-other');old.append(node('summary','','改用 Facebook 私訊或 Email'));
     for(const child of [...box.children]){

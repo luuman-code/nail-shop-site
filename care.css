@@ -44,3 +44,22 @@ dialog.care-modal::backdrop{background:#2a191666;backdrop-filter:blur(2px)}
 @media(min-width:650px){dialog.care-modal[open]{inset:0;margin:auto;border-radius:22px}}
 
 :is(.care-panel,.care-card,.care-modal) [hidden],.care-panel[hidden],#od-hub[hidden]{display:none!important}
+
+.member-area:not([hidden]){display:grid;gap:12px;grid-template-columns:minmax(0,1fr);min-width:0;text-align:left}
+.member-area:empty{display:none}
+.checkout-grid #checkoutMember,.pub #checkoutMember{margin-block:0 12px}
+.member-area .care-identity{color:#32664c;font-size:16px;line-height:1.5;overflow-wrap:anywhere}
+.member-area .care-heading{gap:6px}
+.member-area .care-note a{color:#7d4136;text-underline-offset:3px}
+.member-area .care-note:last-child{font-size:13px}
+.member-area button.member-google{min-height:48px;width:100%;border-radius:24px;border-color:#d3ccc8;background:white;font:500 16px/1.4 -apple-system,BlinkMacSystemFont,"PingFang TC",sans-serif;color:#332927;gap:10px}
+.member-area .member-google img{flex:none;display:block;width:20px;height:20px}
+.member-area .member-divider{display:flex;align-items:center;gap:12px;color:#795f55;font-size:13px}
+.member-area .member-divider:before,.member-area .member-divider:after{content:"";height:1px;flex:1;background:#e8d9d4}
+.member-otp{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+.member-otp .care-row{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.member-otp .care-row input.care-input{width:100%;min-width:0;min-height:46px;padding:9px 11px;font-size:16px}
+.member-otp .care-row button{min-height:46px;border-radius:14px}
+.member-otp .care-row:first-child button{background:#8c4c40;color:white;border:1px solid #8c4c40}
+@media(max-width:420px){.member-otp .care-row:first-child{grid-template-columns:minmax(0,1fr)}.member-otp .care-row button{padding:9px 10px}}
+@media(max-width:355px){.member-otp .care-row{grid-template-columns:minmax(0,1fr)}}
