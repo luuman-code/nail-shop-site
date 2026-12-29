@@ -171,7 +171,7 @@
     const cta=button('',()=>enter(no),'od-btn od-primary od-contact-btn');
     cta.append(icon('chat'),node('span','od-go','直接留言給客服'));
     panel.append(node('strong','','這筆訂單，隨時可以問我們'),node('div','od-extra','不用登入或加好友。遇到缺貨、換款或交期變動，我們也會在這裡留言。'),cta,
-      node('div','od-note','請回「我的訂單」查看回覆。離站後不會另發通知，換裝置前請先取得取回碼。'));
+      node('div','od-note','請回「我的訂單」查看回覆。一般留言不另寄信。需要你確認時，會視情況寄送提醒到已驗證信箱。'));
     const old=node('details','od-other');old.append(node('summary','','改用 Facebook 私訊或 Email'));
     for(const child of [...box.children]){
       if(child.matches('b'))continue;

@@ -1,0 +1,46 @@
+.care-panel,.care-card,.care-modal{--ink:#422e2a;--rose:#8c4c40;--border:#eadcd4;--paper:#fffaf7;color:var(--ink);font:normal 15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif;letter-spacing:.01em;box-sizing:border-box;min-width:0;overflow-wrap:anywhere;text-align:left}
+.care-panel,.care-modal{scroll-margin-block:120px}
+.care-verify .care-row input.care-input{min-width:132px}
+.care-verify>.care-note{margin:0 0 10px}
+.care-verify .care-row:has(#buyerEmail){display:grid;grid-template-columns:1fr;gap:8px}
+.care-verify .care-row #buyerEmail{width:100%}
+.care-verify .care-row:has(#buyerEmail) button{justify-self:start}
+.care-verify .care-row:has(#buyerEmail) button[hidden]{display:none}
+dialog.care-modal{scroll-padding-bottom:12px}
+.care-panel *,.care-card *,.care-modal *{box-sizing:border-box;min-width:0}
+.care-panel,.care-modal,.care-card{display:grid;gap:12px;padding:16px;border-radius:17px;border:1px solid var(--border);background:var(--paper);grid-template-columns:minmax(0,1fr)}
+.care-panel{grid-column:1/-1;margin:4px 0 12px}
+.care-card{background:white;gap:10px;padding:14px;white-space:pre-line}
+.care-card.light{background:transparent;border:0;padding:0}
+.care-card+.care-card{margin-top:10px}
+.care-heading,.care-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.care-heading{justify-content:space-between}
+.care-row>:is(input.care-input,select.care-input){flex:1 1 120px;width:0;min-width:110px}
+.care-panel :is(h3,h2),.care-modal :is(h3,h2){margin:0;font-size:17px;line-height:1.5;font-weight:700;color:var(--ink)}
+.care-panel h2,.care-modal h2{font-size:20px}
+.care-panel .care-note,.care-note,.care-modal .care-note{margin:0;color:#795f55;font-size:14px;line-height:1.55;font-weight:400}
+.care-error{color:#a32d22;font-size:14px;line-height:1.5}
+.care-error:empty,.care-note:empty{display:none}
+.care-ok{font-weight:700;color:#32664c}
+button.care-btn{cursor:pointer;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid #dfc5bc;border-radius:23px;padding:9px 14px;min-height:44px;max-width:100%;background:#fff;color:#814337;line-height:1.35;font-size:14px;font-weight:650;touch-action:manipulation;transition:background .15s}
+button.care-btn:disabled{opacity:.65;cursor:wait}
+button.care-btn:active{background:#f7ede8}
+button.care-btn.primary,button.care-btn[aria-pressed=true]{background:#8b4a3e;color:white;border-color:#8b4a3e}
+button.care-btn.quiet{background:transparent;border-color:transparent;color:#74483e}
+.care-tabs{padding:4px;border-radius:26px;background:#f2e5df}
+.care-tabs button.care-btn{flex:1;min-width:105px;background:transparent;border-color:transparent}
+.care-tabs button.care-btn[aria-pressed=true]{background:white;color:#783d33;box-shadow:0 2px 6px #77453418}
+:is(.care-panel,.care-modal) :is(input,select).care-input{min-height:46px;appearance:auto;width:100%;max-width:100%;padding:9px 12px;border-radius:12px;background:#fff;border:1px solid #decac1;font-size:16px;font-weight:400;color:#352823;line-height:1.35;margin:0}
+:is(.care-panel,.care-modal) :focus-visible{outline:2px solid #975447;outline-offset:2px}
+.care-modal:not([open]){display:none}
+dialog.care-modal[open]{display:grid;position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,480px);max-width:100vw;max-height:calc(100dvh - 16px);padding:20px 18px calc(20px + env(safe-area-inset-bottom));border:0;border-radius:24px 24px 0 0;box-shadow:0 -4px 32px #33221819;overscroll-behavior:contain;overflow:auto}
+dialog.care-modal::backdrop{background:#2a191666;backdrop-filter:blur(2px)}
+.care-code{font-size:28px;font-weight:700;text-align:center;letter-spacing:.11em;font-variant-numeric:tabular-nums}
+.care-pill,.care-summary{padding:5px 10px;color:#803f31;background:#f9eee8;font-size:13px;border-radius:12px;white-space:pre-line}
+.care-summary{padding:10px 12px}
+.care-consent{display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px}
+.care-consent input{width:20px;height:20px;flex:none;accent-color:#8c4c40}
+.care-ops{width:min(960px,calc(100% - 24px));margin:16px auto 40px;max-height:calc(100dvh - 120px);overflow:auto;align-content:start}
+@media(min-width:650px){dialog.care-modal[open]{inset:0;margin:auto;border-radius:22px}}
+
+:is(.care-panel,.care-card,.care-modal) [hidden],.care-panel[hidden],#od-hub[hidden]{display:none!important}

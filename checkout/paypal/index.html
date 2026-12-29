@@ -140,7 +140,7 @@
             }
             var orderLink = document.getElementById('paypalReturnOrder');
             if (orderLink && data.order.intakeNo) {
-              orderLink.href = '/order-status/?no=' + encodeURIComponent(data.order.intakeNo);
+              orderLink.href = '/order-status/';
               orderLink.hidden = false;
             }
           } else {
