@@ -4,7 +4,6 @@
   const section = $('newArrivals');
   const rail = $('newArrivalsGrid');
   if (!section || !rail || !rail.children.length) return;
-  const day = section.dataset.day;
   const tools = $('arrivalsTools');
   const expand = $('arrivalsExpand');
   const prev = $('arrivalsPrev');
@@ -15,21 +14,11 @@
   let step = 0;
   let page = 1;
   let paint = 0;
-  let midnight;
-  function updateDay() {
-    const tw = new Date(Date.now() + 28800000);
-    const today = tw.toISOString().slice(0, 10) === day;
-    document.querySelectorAll('[data-arrival-label]').forEach(el => {
-      el.textContent = today ? '今日上新' : '最近上新';
-    });
-    clearTimeout(midnight);
-    midnight = setTimeout(updateDay, 86400000 - tw.getTime() % 86400000 + 250);
-  }
   function measure() {
     paint = 0;
     if (expanded) return;
     const max = rail.scrollWidth - rail.clientWidth;
-    tools.hidden = max <= 1;
+    tools.hidden = items.length < 2 || max <= 1;
     if (tools.hidden) return;
     step = items[1].offsetLeft - items[0].offsetLeft;
     if (step <= 0) return;
@@ -58,10 +47,8 @@
     if (!expanded) rail.scrollLeft = offset;
     schedule();
   };
-  updateDay();
   measure();
-  window.addEventListener('pageshow',updateDay);
-  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) updateDay(); });
+  window.addEventListener('pageshow', schedule);
   rail.addEventListener('scroll',schedule,{passive:true});
   if ('ResizeObserver' in window) new ResizeObserver(schedule).observe(rail);
   else window.addEventListener('resize',schedule);

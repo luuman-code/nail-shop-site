@@ -23,13 +23,7 @@
   let preloadPromise = Promise.resolve();
   let swapping = false;
 
-  const signature = (list) =>
-    list
-      .map(
-        (card) =>
-          card.querySelector('.product-card')?.getAttribute('href') || card.getAttribute('href') || '',
-      )
-      .join('|');
+  const signature = list => new Set(list.map(c => c.dataset.sku || c.querySelector('[data-sku]')?.dataset.sku));
   const shuffle = (list) => {
     const out = list.slice();
     for (let i = out.length - 1; i > 0; i -= 1) {
@@ -39,11 +33,10 @@
     return out;
   };
   const pick = (previous) => {
-    let chosen = shuffle(cards).slice(0, COUNT);
-    for (let i = 0; i < 6 && cards.length > COUNT && signature(chosen) === previous; i += 1) {
-      chosen = shuffle(cards).slice(0, COUNT);
-    }
-    return chosen.map(asTile);
+    const deck = shuffle(cards);
+    const fresh = deck.filter(c => !previous.has(c.dataset.sku));
+    if (fresh.length < COUNT) fresh.push(...deck.filter(c => previous.has(c.dataset.sku)));
+    return fresh.slice(0, COUNT).map(asTile);
   };
 
   const imageOf = (card) => card.querySelector('.product-card__media img');
@@ -166,9 +159,8 @@
     }, ROTATE_MS);
   };
 
-  // Keep the four already served covers for the first view. Replacing them
-  // here fetches two batches before the shopper reaches the section.
-  // Rotation still draws from the full eligible pool once it is in view.
+  // The first four are a no-script fallback. Draw before the grid enters view.
+  render(pick(new Set()));
   if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver(([item]) => {
       visible = item.isIntersecting;

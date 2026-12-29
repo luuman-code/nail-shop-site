@@ -568,12 +568,18 @@
     link.href = `/image-search/${params.toString() ? `?${params.toString()}` : ''}`;
   }
 
+  const browse = window.MellowBrowse;
+  const exploring = () => browse && !arrivalMode && isV2 &&
+    !state.q && !state.aiInfo && !hasV2Conditions(state.query) && state.query.sort === 'featured';
+  let nextRound;
+  let resumedAt = '';
   function getFiltered() {
     if (arrivalMode) {
       return catalog.arrival.skus.map(sku=>bySku.get(cleanSku(sku))).filter(entry=>entry?.item?.sellable);
     }
     if (isV2) {
-      return engine.searchV2(entries, state.query);
+      const results = engine.searchV2(entries, state.query);
+      return exploring() ? browse.order(results, catalog.arrival?.skus) : results;
     }
     return engine.sortEntries(
       entries.filter((entry) => engine.matchesState(entry, state)),
@@ -638,6 +644,11 @@
       return;
     }
     if (arrivalMode) { peekSku = timeline.length > 1 ? timeline[0] : ''; return; }
+    if (exploring()) {
+      nextRound = browse.plan(filtered, catalog.arrival?.skus, currentSku);
+      peekSku = nextRound.first === currentSku ? '' : nextRound.first;
+      return;
+    }
     const excluded = new Set([...timeline.slice(-5), currentSku].filter(Boolean));
     peekSku = pickRandomSku(excluded);
   }
@@ -661,6 +672,9 @@
       const cardParam = cleanSku(new URLSearchParams(location.search).get('card') || '');
       if (cardParam && filteredSkus.has(cardParam)) {
         nextCurrent = cardParam;
+      } else if (exploring() && filteredSkus.has(browse.sku)) {
+        nextCurrent = browse.sku;
+        if (nextCurrent !== timeline[0]) resumedAt = nextCurrent;
       } else {
         nextCurrent = filtered[0].sku;
       }
@@ -696,6 +710,10 @@
       timelineIndex = 0;
       currentSku = timeline[0];
       showToast('從第一款重新逛');
+    } else if (exploring() && nextRound && peekSku) {
+      browse.activate(nextRound);
+      resetTimeline({restart:true});
+      showToast('全部逛完了，換個順序再逛');
     } else {
       const next = peekSku || pickRandomSku(new Set([...timeline.slice(-5), currentSku]));
       if (!next) {
@@ -754,6 +772,12 @@
 
   function goNew() {
     if (arrivalMode) return;
+    if (exploring()) {
+      if (catalog.arrival?.day && !animating && !currentCardBoxBusy()) {
+        location.assign('/shop/cards/?arrival=' + encodeURIComponent(catalog.arrival.day));
+      }
+      return;
+    }
     if (!filtered.length || animating) return;
     if (currentCardBoxBusy()) return;
     const fromSku = isBoxEntry(currentSku) ? '' : currentSku;
@@ -1525,13 +1549,20 @@
     const result = $('cardResultCount');
     if (result) result.textContent = resultCount ? `找到 ${resultCount} 款` : '0 款';
     if (arrivalMode) {
-      const day = catalog.arrival.day;
-      const today = new Date(Date.now()+28800000).toISOString().slice(0,10);
-      $('cardBatchTitle').textContent = (day===today?'今日上新':'最近上新') + ' · ' + day.slice(5).replace('-','/');
+      $('cardBatchTitle').textContent = '近期上新';
       const atEnd = resultCount && timelineIndex === resultCount - 1;
       if (resultCount) result.textContent = (atEnd ? '最後一款  ' : '') + (timelineIndex + 1) + ' / ' + resultCount;
       $('cardApp').style.setProperty('--batch-progress',resultCount ? (timelineIndex+1)*100/resultCount+'%' : '0%');
       $('cardNextBtn').textContent = atEnd ? '逛全店 →' : '下一款 →';
+    }
+    const inBrowse = exploring();
+    const shuffle = $('cardShuffle');
+    if (shuffle) shuffle.hidden = !inBrowse || resultCount < 2 || isBoxEntry(currentSku);
+    if (inBrowse && resultCount && currentSku && !isBoxEntry(currentSku)) {
+      browse.remember(currentSku);
+      const position = filtered.findIndex(item => item.sku === currentSku) + 1;
+      if (currentSku !== resumedAt) resumedAt = '';
+      if (position > 0) result.textContent = (resumedAt ? '接著逛 · ' : '第 ') + position + ' / ' + resultCount + ' 款';
     }
     updateV2MetaActions();
     const active = $('cardActiveChips');
@@ -1575,7 +1606,11 @@
     const next = $('cardNextBtn');
     if (next) next.disabled = !initialized || !filtered.length;
     const newBtn = $('cardNew');
-    if (newBtn) newBtn.hidden = arrivalMode || !initialized || !filtered.length || timelineIndex >= timeline.length - 1;
+    if (newBtn) {
+      newBtn.textContent = inBrowse ? '近期上新' : '直接看新款';
+      newBtn.hidden = arrivalMode || !initialized || !filtered.length ||
+        (inBrowse ? !catalog.arrival?.day : timelineIndex >= timeline.length - 1);
+    }
     syncUrl();
   }
 
@@ -4027,6 +4062,13 @@
       animateNavigate('right', 'button');
     });
     $('cardNew')?.addEventListener('click', goNew);
+    $('cardShuffle')?.addEventListener('click', () => {
+      if (!exploring() || filtered.length < 2 || animating || drag || imageDrag || isBoxEntry(currentSku)) return;
+      browse.activate(browse.plan(filtered, catalog.arrival?.skus, currentSku));
+      resetTimeline({restart:true});
+      renderState();
+      announce('已換個順序，從第一款開始');
+    });
     $('cardEmptySearch')?.addEventListener('click', () => openSearch('empty'));
     $('cardEmptyClear')?.addEventListener('click', clearAllFilters);
     $('cardSimilarOpen')?.addEventListener('click', openCardSimilar);

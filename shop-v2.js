@@ -25,6 +25,12 @@
 
   const track = (type, meta = {}) => window.MellowEngagement?.track?.(type, meta);
   const PAGE_SIZE = 12;
+  const browse = window.MellowBrowse;
+  const shuffle = document.getElementById('browseShuffle');
+  let pageEntries = [];
+  let resumeSku = '';
+  let firstLoad = true;
+  let lastMarked;
   const SIMILAR_LIMIT = Math.max(1, Number(catalog.config?.similarLimit) || 6);
   const SPARSE_LIMIT = Math.max(0, Number(catalog.config?.sparseLimit) || 3);
   const el = (tag, props = {}, ...children) => {
@@ -471,9 +477,9 @@
     const next = new URLSearchParams(forSaving ? '' : location.search);
     for (const key of ['qv', 'q', 'q2', 'ai', 'page']) next.delete(key);
     const active = hasActiveState();
+    if (!forSaving && state.page > 1) next.set('page', String(state.page));
     if (active) {
       next.set('qv', '2');
-      if (!forSaving && state.page > 1) next.set('page', String(state.page));
       const display = state.q && !looksLikePii(state.q) ? state.q : '';
       if (display) next.set('q', display);
       if (state.aiInfo && !looksLikePii(JSON.stringify([state.aiInfo, state.query.text]))) {
@@ -511,6 +517,10 @@
     if (cardLink) {
       const cardParams = new URLSearchParams(next);
       cardParams.delete('view');
+      cardParams.delete('page');
+      if (browse && !hasActiveState() && pageEntries.some(e => e.sku === browse.sku)) {
+        cardParams.set('card', browse.sku);
+      }
       cardLink.href = `/shop/cards/${cardParams.toString() ? `?${cardParams.toString()}` : ''}`;
     }
     syncImageSearchLink();
@@ -1184,13 +1194,36 @@
   function render() {
     grid.removeAttribute('data-restoring');
     syncInputs();
-    const strict = engine.searchV2(entries, state.query);
+    const exploring = browse && !hasActiveState();
+    const found = engine.searchV2(entries, state.query);
+    const strict = exploring ? browse.order(found, catalog.recent) : found;
+    if (shuffle) shuffle.hidden = !exploring || strict.length < 2;
+    if (firstLoad && exploring && !location.hash && !landOnResults) {
+      const cursor = strict.findIndex(e => e.sku === browse.sku);
+      const resumePage = Math.floor(cursor / PAGE_SIZE) + 1;
+      if (cursor > 0 && (!params.has('page') || state.page === resumePage)) {
+        state.page = resumePage;
+        resumeSku = browse.sku;
+      }
+    }
+    if (!firstLoad) resumeSku = '';
+    firstLoad = false;
     lastResultCount = strict.length;
     window.MellowStyleHints?.paint(document.getElementById('shopSuggestions'), input.search, engine, state.query, entries, strict.length);
     const totalPages = Math.max(1, Math.ceil(strict.length / PAGE_SIZE));
     state.page = Math.min(Math.max(1, state.page), totalPages);
     const start = (state.page - 1) * PAGE_SIZE;
     const visibleEntries = strict.slice(start, start + PAGE_SIZE);
+    pageEntries = exploring ? visibleEntries : [];
+    if (lastMarked) lastMarked.removeAttribute('data-resume');
+    if (exploring && pageEntries.length) {
+      if (pageEntries.some(e => e.sku === resumeSku)) {
+        lastMarked = itemBySku.get(resumeSku);
+        lastMarked?.setAttribute('data-resume', '');
+      } else if (!pageEntries.some(e => e.sku === browse.sku)) {
+        browse.remember(pageEntries[0].sku);
+      }
+    }
     const next = visibleEntries.map(itemFor).filter(Boolean);
     for (const item of mounted) {
       if (!item.hidden && !next.includes(item)) item.hidden = true;
@@ -1417,6 +1450,28 @@
 
   function setupReturnMemory() {
     const RETURN_KEY = 'mellow_shop_return_v1';
+    const savePosition = () => {
+      if (!pageEntries.length) return;
+      const explicit = opened && Date.now() - opened.at < 10000 && Math.abs(opened.y - window.scrollY) < 4;
+      // On a two-column phone don't replace the right-hand card with the
+      // left-hand one when restoring this row or leaving without scrolling.
+      const resting = lastMarked?.hasAttribute('data-resume') && lastMarked.getBoundingClientRect();
+      if (!explicit && resting && resting.bottom > innerHeight * .32 && resting.top < innerHeight * .68) return;
+      const focus = explicit ? opened.sku : pageEntries.find(e => {
+        const box = itemBySku.get(e.sku)?.getBoundingClientRect();
+        return box && box.bottom > Math.min(170, innerHeight * .28) && box.top < innerHeight - 32;
+      })?.sku;
+      if (focus && focus !== browse.sku && pageEntries.some(e => e.sku === focus)) {
+        lastMarked?.removeAttribute('data-resume');
+        browse.remember(focus);
+        const link = document.getElementById('shopCardEntry');
+        if (link) {
+          const url = new URL(link.href);
+          url.searchParams.set('card',focus);
+          link.href = url.href;
+        }
+      }
+    };
     let saveTimer = 0;
     let opened = null;
     grid.addEventListener('click', event => {
@@ -1426,6 +1481,7 @@
       save();
     }, {capture:true});
     const save = () => {
+      savePosition();
       try {
         sessionStorage.setItem(RETURN_KEY, JSON.stringify({
           url: `${location.pathname}${location.search}`,
@@ -1445,6 +1501,9 @@
     // with the same URL (including the same popular one-tap suggestion).
     const navigation = performance.getEntriesByType?.('navigation')?.[0]?.type;
     const fromFinder = landOnResults && navigation !== 'back_forward';
+    if (resumeSku && lastMarked && navigation !== 'back_forward' && navigation !== 'reload') {
+      lastMarked.scrollIntoView({behavior:'instant', block:'center'});
+    }
     if (fromFinder) {
       // The grid is already rendered. Do this once, before any tap or swipe
       // can be overwritten by a queued frame from the landing page.
@@ -1480,6 +1539,14 @@
     });
   }
 
+  shuffle?.addEventListener('click', () => {
+    if (!browse || hasActiveState() || pageEntries.length < 1) return;
+    browse.activate(browse.plan(entries, catalog.recent, pageEntries[0].sku));
+    resumeSku = '';
+    state.page = 1;
+    render();
+    document.getElementById('shopResults')?.scrollIntoView({behavior:'instant',block:'start'});
+  });
   setupLegacyUiHidden();
   setupShapeOptions();
   setupExtras();
