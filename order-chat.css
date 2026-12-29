@@ -1,0 +1,30 @@
+dialog.od-dialog{border:1px solid var(--line);position:fixed;padding:0;overflow:hidden;box-shadow:0 18px 72px #462a2330;border-radius:23px;width:min(540px,94vw);max-width:none;height:min(740px,90dvh);max-height:none;margin:auto;background:#fff;color:var(--ink)}
+.od-dialog::backdrop{background:rgba(31,21,19,.37);backdrop-filter:blur(2px)}
+.od .od-screen{height:100%;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.od .od-picker,.od .od-form{flex:1;overflow:auto;overscroll-behavior:contain;padding:12px 18px}
+.od .od-pick{display:flex;align-items:center;gap:12px;width:100%;padding:17px 4px;text-align:left;border-bottom:1px solid var(--line)}
+.od .od-pick .od-label span:last-child{font-size:15px;color:var(--muted);margin-top:6px}
+.od .od-code-foot{padding:10px 20px max(12px,env(safe-area-inset-bottom));border-top:1px solid var(--line);text-align:center}
+.od .od-form input{display:block;border:1px solid #decec5;border-radius:12px;min-height:49px;line-height:1.5;font-size:16px;margin:12px 0;width:100%;padding:11px}
+.od .od-form p{margin:12px 0;line-height:1.7}
+.od .od-note{font-size:13px;line-height:1.65;color:var(--dim)}
+.od .od-form .od-primary{width:100%;font-size:16px;min-height:48px}
+.od-contact strong{font-weight:650;display:block;color:#67362e;font-size:18px;margin-bottom:6px}
+.od-contact .od-extra{line-height:1.6;color:#553b35}
+.od .od-contact-btn{width:100%;background:#88493f;margin:12px 0 9px;min-height:49px;font-size:16px}
+.mc-contact .od-other{border:none;border-top:1px solid #e8d3cb;margin:12px 0 0;padding-top:4px;border-radius:0;background:transparent;box-shadow:none}
+.mc-contact .od-other summary{font-size:14px;font-weight:600;color:#78493d;cursor:pointer;padding:10px 0;min-height:43px;display:list-item;line-height:1.6}
+.od-dock{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin:0 0 15px}
+.od-dock .od-primary{flex:1;min-height:48px;font-size:16px}
+.od-banner{text-align:center;background:#87483e;padding:0 10px}
+.od-banner[hidden]{display:none!important}
+.od-banner .od-btn{border-radius:0;min-height:42px}
+@media(max-width:600px){
+ dialog.od-dialog{position:fixed;inset:var(--od-y,0px) 0 auto;box-sizing:border-box;max-width:none;width:100vw;height:var(--od-h,100dvh);max-height:none;margin:0;padding-top:env(safe-area-inset-top);border:none;border-radius:0}
+ .od-dialog .od-top{gap:3px}
+ .od-dialog .od-top .od-btn{font-size:13px;padding:7px 10px}
+ .od-dialog .od-label strong{font-size:15px}
+ .od-dialog .od-label span{font-size:12px}
+ .od-dock{gap:6px}.od-dock .od-primary{font-size:14px;padding-inline:9px}
+ .od-contact strong{font-size:17px}
+}
