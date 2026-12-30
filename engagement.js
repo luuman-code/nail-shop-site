@@ -303,6 +303,15 @@
   const track = (type, details = {}) => {
     if (!enabled || !type) return;
     const { sku = '', lines: _lines, ...meta } = details || {};
+    if (type==='add_to_cart'||(type==='like'&&meta.liked===true)) {
+      try {
+        const hit=JSON.parse(sessionStorage.getItem('mellowVisualHit'));
+        if(hit?.id&&Date.now()-hit.at<1800000&&hit.sku===sku){
+          const {id,mode,seq,skus}=hit;
+          fetch(apiBase+'/api/public/image-search/feedback',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,mode,seq,skus,sku,type:type==='like'?'favorite':'cart'}),keepalive:true}).catch(()=>{});
+        }else if(hit&&Date.now()-hit.at>=1800000)sessionStorage.removeItem('mellowVisualHit');
+      }catch{}
+    }
     queue.push({
       eid: trackingId(type, details),
       type: String(type),
