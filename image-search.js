@@ -139,16 +139,29 @@ function card(r,first){
  photo.append(cover);frame.append(photo);
  if(p.worn){const swap=el('button','看實戴');swap.setAttribute('aria-label','切換'+p.name+'封面和實戴照');let on=false;swap.onclick=()=>{on=!on;cover.src=on?p.worn:p.cover;swap.textContent=on?'看封面':'看實戴'};frame.append(swap)}
  const info=link();info.className='info';
- info.append(el('b',p.name),el('strong','NT$'+p.price.toLocaleString('zh-TW')),el('small',p.sku+' · '+p.shapes.slice(0,2).join('／')+(p.shapes.length>2?' 等':'')));
+ const priceTag=el('strong','NT$'+p.price.toLocaleString('zh-TW'));
+ if(p.price<p.basePrice) {
+   priceTag.classList.add('pr-sale');
+   priceTag.append(el('del','NT$'+p.basePrice.toLocaleString('zh-TW')));
+   window.MellowPromotions?.observe(a,p.sku);
+ }
+ info.append(el('b',p.name),priceTag,el('small',p.sku+' · '+p.shapes.slice(0,2).join('／')+(p.shapes.length>2?' 等':'')));
  if(r.notes.length)info.append(el('p',r.notes.slice(0,3).join(' · ')));
  for(const link of [photo,info])link.addEventListener('click',()=>{
+  window.MellowPromotions?.track?.('open',p.sku);
   record('click',p.sku);
   try{sessionStorage.setItem('mellowVisualHit',JSON.stringify({...shown,sku:p.sku,at:Date.now()}))}catch{}
  });
  a.append(frame,info);if(shown.id)a.append(vote(p.sku));return a;
 }
+document.addEventListener('mellow:promotions',()=>{if(catalog && payload && !$('matches').hidden) draw()});
 function draw(){
- const matches=rerank(catalog,payload,{signals,mode,strict,hard,requireAll:strict});
+ const promotions=window.MellowPromotions;
+ const displayCatalog={...catalog,items:catalog.items.map(p=>{
+   const base=p.basePrice??p.price;
+   return {...p,basePrice:base,price:promotions?.unit(p.sku,base)??p.price};
+ })};
+ const matches=rerank(displayCatalog,payload,{signals,mode,strict,hard,requireAll:strict});
  shown={id:payload.id,mode,seq:++round,skus:matches.map(x=>x.p.sku)};
  record('view');show('noMatch',!!shown.id);$('noMatch').disabled=false;$('noMatch').textContent='沒有想要的款式';
  const tags=$('tags');tags.replaceChildren();

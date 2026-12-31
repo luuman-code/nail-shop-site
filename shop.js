@@ -25,7 +25,7 @@
 
   const PAGE_SIZE = 12;
   const items = [...grid.querySelectorAll('.shop-item')];
-  const total = items.length;
+  let total = items.length;
   // Legacy shared links still use the old, layered search controls.
   if (window.MellowTiles) {
     const rows = JSON.parse(document.getElementById('shopSearchCatalog').textContent).products;
@@ -627,10 +627,11 @@
       const value = incoming.get(key);
       if (value) params.set(key, value);
     }
+    if (bootParams.get('promo')) params.set('promo', bootParams.get('promo'));
     const query = params.toString();
     history.replaceState(null, '', query ? `${location.pathname}?${query}` : location.pathname);
     const cardEntry = document.getElementById('shopCardEntry');
-    if (cardEntry) cardEntry.href = '/shop/cards/';
+    if (cardEntry) cardEntry.href = '/shop/cards/?' + query;
     const imageLink = document.getElementById('shopImageSearchLink');
     if (imageLink) {
       const [priceMin, priceMax] = state.price
@@ -652,7 +653,7 @@
   }
 
   function matches(item) {
-    return engine.matchesState(searchIndex.get(item), state);
+    return (!window.MellowPromotions || window.MellowPromotions.matches(item.dataset.sku)) && engine.matchesState(searchIndex.get(item), state);
   }
 
   function sortItems(list) {
@@ -818,6 +819,20 @@
     );
   }
 
+  function updatePrices() {
+    const promos = window.MellowPromotions;
+    if (!promos) return;
+    total = 0;
+    for (const [item,row] of searchIndex) {
+      row.price = promos.unit(row.sku, Number(item.dataset.price));
+      if (promos.matches(row.sku)) total++;
+    }
+  }
+  updatePrices();
+  document.addEventListener('mellow:promotions', () => {
+    updatePrices();
+    render();
+  });
   function render() {
     const filtered = sortItems(items.filter(matches));
     lastResultCount = filtered.length;

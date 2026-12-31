@@ -130,42 +130,31 @@
   }
 
   function priceBlock(entry, product) {
-    const listTwd = Number.isInteger(product.priceTwd) ? product.priceTwd : null;
-    const alert = window.MellowPriceAlerts?.changeFor?.(product.sku) || null;
-    const coupon = window.MellowCoupons?.bestForSku?.(product.sku) || null;
-    const couponFinal = priceForDisplay(Number(coupon?.finalPriceTwdCents) / 100);
-    const currentTwd = alert ? priceForDisplay(alert.effectiveTwd) : couponFinal ?? listTwd;
-    if (listTwd == null && currentTwd == null) return null;
-    const parts = [];
-    if (alert) {
-      const diff = Math.abs(Number(alert.effectiveDiffTwd) || 0);
-      const direction =
-        alert.direction === 'down' ? '降價' : alert.direction === 'up' ? '漲價' : '價格變動';
-      parts.push(
-        h(
-          'span',
-          { class: `library-price-change library-price-change--${alert.direction}` },
-          `${direction} NT$${Math.round(diff).toLocaleString('zh-TW')}`,
-        ),
-      );
-      parts.push(
-        h('span', {
-          class: 'library-price-old',
-          text: `收藏時 NT$${Number(alert.baselineTwd).toLocaleString('zh-TW')}`,
-        }),
-      );
+    const list = priceForDisplay(product.priceTwd);
+    if (list == null) return null;
+    const notice = window.MellowPriceAlerts?.changeFor?.(product.sku);
+    const offer = product.available && window.MellowPromotions?.offer?.(product.sku,list);
+    const coupon = product.available && window.MellowCoupons?.bestForSku?.(product.sku);
+    const money = value => 'NT$' + value.toLocaleString('zh-TW');
+    const publicPrice = offer ? offer.publicCents/100 : notice?.listTwd ?? list;
+    const pieces = [];
+    if (notice) {
+      const change = money(Math.abs(notice.effectiveDiffTwd));
+      const label = notice.direction === 'ended' ? '活動已結束' : notice.unknownInitial ? '正在特價'
+        : notice.direction === 'down' ? '降價 ' + change : notice.direction === 'up' ? '漲價 ' + change : '價格已更新';
+      pieces.push(h('span', { class: 'library-price-change library-price-change--' + notice.direction }, label));
+      if (!notice.unknownInitial && notice.direction !== 'ended') {
+        pieces.push(h('span', {class:'library-price-old',text:'收藏時 '+money(notice.baselineTwd)}));
+      }
     }
-    parts.push(
-      h(
-        'strong',
-        { class: 'price library-card__price' },
-        `NT$${Number(currentTwd).toLocaleString('zh-TW')}`,
-      ),
-    );
-    if (listTwd != null && currentTwd != null && currentTwd < listTwd) {
-      parts.push(h('span', { class: 'library-price-coupon', text: '含驚喜盒折扣' }));
+    pieces.push(h('strong',{class:'price library-card__price',text:money(publicPrice)}));
+    if (offer) {
+      pieces.push(h('span',{class:'pr-price-note',text:'原價 '+money(list)+' · 至 '+window.MellowPromotions.when(offer.endAt)}));
     }
-    return h('div', { class: 'library-price-block' }, ...parts);
+    if (coupon && coupon.finalPriceTwdCents/100 < publicPrice) {
+      pieces.push(h('span',{class:'library-price-coupon',text:'含驚喜盒折扣，單件 '+money(coupon.finalPriceTwdCents/100)}));
+    }
+    return h('div', {class:'library-price-block'}, ...pieces);
   }
 
   function buildCard(entry, kind, index) {
@@ -289,11 +278,7 @@
         h(
           'div',
           { class: 'library-card__foot' },
-          kind === 'favorites'
-            ? priceBlock(entry, product)
-            : product.priceTwd != null
-              ? h('span', { class: 'price', text: `NT$${Number(product.priceTwd).toLocaleString('zh-TW')}` })
-              : null,
+          priceBlock(entry, product),
         ),
         actions,
       ),
@@ -310,29 +295,47 @@
     );
   }
 
+  const dropsOnly = document.getElementById('prFavoriteFilter');
+  const silence = document.getElementById('prMuteInput');
+  let showDrops = new URLSearchParams(location.search).get('price') === 'down';
+  dropsOnly?.addEventListener('click', () => {
+    showDrops = !showDrops;
+    const url = new URL(location.href);
+    showDrops ? url.searchParams.set('price','down') : url.searchParams.delete('price');
+    history.replaceState(null,'',url.pathname+url.search+'#favorites');
+    renderFavorites();
+  });
+  silence?.addEventListener('change', () => window.MellowPriceAlerts?.setMuted(silence.checked));
   function renderFavorites() {
     const container = document.getElementById('libraryFavorites');
     if (!container) return;
-    const list = lib.favorites();
+    const alerts = window.MellowPriceAlerts;
     const summary = document.getElementById('libraryPriceSummary');
-    const priceChanges = window.MellowPriceAlerts?.changes?.() || [];
-    if (summary) {
-      summary.hidden = priceChanges.length === 0;
-      if (priceChanges.length) {
-        const down = priceChanges.filter((row) => row.direction === 'down').length;
-        const up = priceChanges.filter((row) => row.direction === 'up').length;
-        summary.textContent = `有 ${priceChanges.length} 款收藏價格有變動（降價 ${down} 款、漲價 ${up} 款）。`;
-      } else {
-        summary.textContent = '';
-      }
+    const changes = alerts?.changes?.() || [];
+    const drops = new Set(changes.filter(row=>row.direction==='down').map(row=>row.sku));
+    if (silence) silence.checked = Boolean(alerts?.isMuted?.());
+    if (dropsOnly) {
+      dropsOnly.hidden = !showDrops && !drops.size;
+      dropsOnly.setAttribute('aria-pressed',String(showDrops));
+      dropsOnly.textContent = showDrops ? '看全部收藏' : '只看降價款（'+drops.size+'）';
     }
+    if (summary) {
+      summary.hidden = !changes.length;
+      const up = changes.filter(row=>row.direction==='up').length;
+      const ended = changes.filter(row=>row.direction==='ended').length;
+      summary.textContent = '有 ' + changes.length + ' 款收藏價格有變動（降價 ' + drops.size + ' 款、漲價 ' + up + ' 款' +
+        (ended ? '、活動結束 '+ended+' 款' : '') + '）。';
+    }
+    const list = lib.favorites().filter(r=>!showDrops || drops.has(r.sku));
     if (!list.length) {
-      container.replaceChildren(
-        emptyState('還沒有收藏的款式', '在商品卡或商品頁按愛心，就會出現在這裡。', '去逛商品', '/shop/'),
-      );
+      container.replaceChildren(showDrops ? emptyState('目前沒有降價款', '可切換到全部收藏，看看其他款式。')
+        : emptyState('還沒有收藏的款式', '在商品卡或商品頁按愛心，就會出現在這裡。', '去逛商品', '/shop/'));
       return;
     }
     container.replaceChildren(...list.map((entry, index) => buildCard(entry, 'favorites', index)));
+    if (document.visibilityState === 'visible' && window.MellowPromotions?.state()) {
+      alerts?.markRead(changes.filter(c=>!showDrops || drops.has(c.sku)));
+    }
   }
 
   function renderRecent() {

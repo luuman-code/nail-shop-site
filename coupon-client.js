@@ -86,7 +86,7 @@
             ),
           )
         : 0;
-    const count = unopened + usable + claimable;
+    const count = (Number(current?.totalUnopened ?? unopened) || 0) + usable + claimable;
     document.querySelectorAll('[data-coupon-badge]').forEach((badge) => {
       badge.textContent = count > 99 ? '99+' : String(count);
       badge.hidden = count <= 0;

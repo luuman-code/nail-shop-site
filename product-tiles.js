@@ -59,6 +59,8 @@
     favorite.setAttribute('aria-pressed',String(liked));
     favorite.title = liked ? '已收藏' : '收藏';
     favorite.setAttribute('aria-label',favorite.title+' '+name);
+    link.dataset.prList = price || "";
+    window.MellowPromotions?.decorate(link);
     return root;
   }
 

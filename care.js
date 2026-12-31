@@ -85,6 +85,10 @@
  const returnResult=new URLSearchParams(location.search).get('google')||window.mncLoginResult;
  const embedded=/FBAN|FBAV|FB_IAB|Instagram|Line\/|; wv\)/i.test(navigator.userAgent);
  let account=null,hit=0;
+ function setCheckoutAccount(info){
+   const old=account?.memberKey; account=info;
+   if(checkoutHost&&old!==info?.memberKey)document.dispatchEvent(new CustomEvent('mellow:checkout-member'));
+ }
  async function auth(action,data,csrf=''){
    const response=await fetch(authBase+action,{method:'POST',credentials:'include',cache:'no-store',redirect:'error',
      headers:{'Content-Type':'application/json','X-Warehouse':'1',...(csrf?{'X-Community-CSRF':csrf}:{})},
@@ -121,7 +125,7 @@
      header.append(node('strong','care-identity','✓ '+info.member),button('切換帳號',async()=>{
        if(!confirm('登出目前的會員並切換帳號？'))return;
        await auth('logout',{},info.csrf);
-       account=null;
+       setCheckoutAccount(null);
        if(!checkoutHost){location.replace('/order-status/');return}
        await loadAccount(host);
      },'quiet'));
@@ -196,19 +200,19 @@
    try{
      const info=await api('checkout-session');
      if(seq!==hit)return;
-     account=info;accountBox(host,info);
+     setCheckoutAccount(info);accountBox(host,info);
      const google=window.mncLoginResult||returnResult;
      if(!info.member&&(verified||google)){
        host.querySelector('.care-error').textContent=google==='cancel'&&!verified?'已取消 Google 登入，可改用 Email。':verified||google==='ok'?'無法保存登入，請允許 Cookie 後重試。':'登入未完成，請重新登入或改用 Email。';
      }
    }catch(e){
-     if(seq!==hit)return;account=null;
+     if(seq!==hit)return;setCheckoutAccount(null);
      host.replaceChildren(line('暫時無法確認登入狀態，請檢查網路。'),button('重新連線',()=>loadAccount(host)));
    }
  }
  window.OrderCare={confirmAction,contact:()=>({contactChannel:'member',memberKey:account?.memberKey||''}),
    resume:no=>api('resume',{no}),
-   reset:()=>{if(checkoutHost){account=null;return loadAccount(checkoutHost)}},
+   reset:()=>{if(checkoutHost){setCheckoutAccount(null);return loadAccount(checkoutHost)}},
    ready(){
      if(account?.memberKey&&account.member)return true;
      const box=$('care-verify-error');if(box)box.textContent='請先用 Google 或 Email 驗證碼登入。';

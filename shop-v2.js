@@ -91,7 +91,7 @@
     shapes: (taxonomy.shapes || []).map((shape) => shape.label),
     allowUnapprovedProfiles: false,
   });
-  const entries = catalog.products.map((product, order) =>
+  const allEntries = catalog.products.map((product, order) =>
     engine.entryFrom({
       item: product,
       product,
@@ -100,7 +100,15 @@
       searchText: product.searchText || '',
     }),
   );
-  const entryBySku = new Map(entries.map((entry) => [entry.sku, entry]));
+  const promos = window.MellowPromotions;
+  function priced() {
+    return allEntries.filter(row => !promos || promos.matches(row.sku)).map(row => {
+      row.price = promos?.unit(row.sku,row.item.price) ?? row.item.price;
+      return row;
+    });
+  }
+  let entries = priced();
+  const entryBySku = new Map(allEntries.map((entry) => [entry.sku, entry]));
   const emptyFacets = () =>
     Object.fromEntries(['color', 'style', 'motif', 'technique', 'finish', 'occasion'].map((facet) => [
       facet,
@@ -1194,7 +1202,7 @@
   function render() {
     grid.removeAttribute('data-restoring');
     syncInputs();
-    const exploring = browse && !hasActiveState();
+    const exploring = browse && !hasActiveState() && !promos?.selected();
     const found = engine.searchV2(entries, state.query);
     const strict = exploring ? browse.order(found, catalog.recent) : found;
     if (shuffle) shuffle.hidden = !exploring || strict.length < 2;
@@ -1546,6 +1554,10 @@
     state.page = 1;
     render();
     document.getElementById('shopResults')?.scrollIntoView({behavior:'instant',block:'start'});
+  });
+  document.addEventListener('mellow:promotions', () => {
+    entries = priced();
+    render();
   });
   setupLegacyUiHidden();
   setupShapeOptions();

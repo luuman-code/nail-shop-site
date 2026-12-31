@@ -434,6 +434,7 @@
         result?.product || null,
         Boolean(result?.liked) ? cleanPrice(result?.priceAtAdd) ?? knownPrice : null,
       );
+      window.MellowPriceAlerts?.onFavorite?.(key);
       writeLocal();
       notify();
       paintFavoriteButtons();

@@ -287,6 +287,9 @@
     syncImpressionTimer();
   }
 
+  const promotions = window.MellowPromotions;
+  const displayPrice = p => promotions?.unit(p.sku,p.priceTwd) ?? p.priceTwd;
+  const campaign = arrivalMode ? '' : (bootParams.get('promo') || '');
   function buildEngine() {
     if (!catalog?.products || !catalog?.filters) return;
     const ready = catalog.products.filter((product) => product.cardReady);
@@ -338,6 +341,8 @@
         }),
       );
     }
+    if (campaign && promotions) entries = entries.filter(e => promotions.matches(e.sku));
+    for (const row of entries) row.price = displayPrice(row.item);
     bySku = new Map(entries.map((entry) => [entry.sku, entry]));
   }
 
@@ -474,6 +479,7 @@
       }
       if (arrivalMode) params.set('arrival',catalog.arrival.day);
       if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
+      if (campaign) params.set('promo', campaign);
       const incoming = new URLSearchParams(location.search);
       if (!arrivalMode && incoming.get('qv') === '1') params.set('qv', '1');
       for (const key of [
@@ -516,6 +522,7 @@
       );
     }
     if (currentSku && !isBoxEntry(currentSku)) params.set('card', currentSku);
+    if (campaign) params.set('promo', campaign);
     const incoming = new URLSearchParams(location.search);
     if (incoming.get('qv') === '1') params.set('qv', '1');
     for (const key of [
@@ -569,7 +576,7 @@
   }
 
   const browse = window.MellowBrowse;
-  const exploring = () => browse && !arrivalMode && isV2 &&
+  const exploring = () => browse && !arrivalMode && !campaign && isV2 &&
     !state.q && !state.aiInfo && !hasV2Conditions(state.query) && state.query.sort === 'featured';
   let nextRound;
   let resumedAt = '';
@@ -1004,8 +1011,9 @@
     const soldOut = product.availability === 'sold_out' || !product.sellable;
     const coupon = couponForSku(sku);
     if (interactive) displayedCoupon = JSON.stringify(coupon || null);
-    const finalCents = coupon ? coupon.finalPriceTwdCents : Math.round(product.priceTwd * 100);
-    const listCents = coupon ? coupon.listPriceTwdCents : Math.round(product.priceTwd * 100);
+    const activity = !soldOut && promotions?.offer(sku, product.priceTwd);
+    const listCents = Math.round(product.priceTwd * 100);
+    const finalCents = activity?.publicCents ?? listCents;
     const favoriteButton = h(
       'button',
       {
@@ -1121,19 +1129,19 @@
             'span',
             { class: 'mcard-card__price-main' },
             h('span', { class: 'mcard-price' }, formatPrice(finalCents / 100)),
-            coupon ? h('del', { class: 'mcard-price-old' }, formatPrice(listCents / 100)) : null,
+            activity ? h('del', { class: 'mcard-price-old' }, formatPrice(listCents / 100)) : null,
           ),
           h(
             'span',
             { class: 'mcard-price-note' },
-            coupon ? '已套用驚喜盒折扣' : soldOut ? '目前不可購買' : product.availabilityLabel || '',
+            activity ? '活動價 · 省 ' + formatPrice((listCents-finalCents)/100) : soldOut ? '目前不可購買' : product.availabilityLabel || '',
           ),
         ),
         coupon
           ? h(
               'p',
               { class: 'mcard-coupon-line' },
-              `每日驚喜盒折扣 −${formatPrice((Number(coupon.discountTwdCents) || 0) / 100)}`,
+              `單件盒券價 ${formatPrice(coupon.finalPriceTwdCents / 100)} · 結帳整單擇優`,
             )
           : null,
         h(
@@ -1205,7 +1213,7 @@
   }
 
   function maybeSpawnCardBox() {
-    if (arrivalMode) return;
+    if (arrivalMode || campaign) return;
     if (!initialized || cardBoxSpawned || cardBoxAttempted) return false;
     if (!filtered.length || timeline.length < 1) return false;
     if (!canSpawnCardBox()) return false;
@@ -1454,7 +1462,7 @@
     cardMain.dataset.sku = sku;
     cardMain.setAttribute(
       'aria-label',
-      `${product.name}，${formatPrice(product.priceTwd)}，${product.availabilityLabel || ''}`,
+      `${product.name}，${formatPrice(displayPrice(product))}，${product.availabilityLabel || ''}`,
     );
     bindImageCarousel();
     prefetchCardDetail(sku);
@@ -1525,7 +1533,7 @@
     const productTotal = timeline.filter((entry) => !isBoxEntry(entry)).length;
     const productPosition = timeline.slice(0, timelineIndex + 1).filter((entry) => !isBoxEntry(entry)).length;
     announce(
-      `第 ${productPosition} / ${productTotal} 款，${product.name}，${formatPrice(product.priceTwd)}，${product.availabilityLabel || ''}`,
+      `第 ${productPosition} / ${productTotal} 款，${product.name}，${formatPrice(displayPrice(product))}，${product.availabilityLabel || ''}`,
     );
     if (!impressionDone || impressionSku !== product.sku) {
       impressionDone = false;
@@ -1758,6 +1766,7 @@
         return;
       }
       impressionDone = true;
+      promotions?.track?.('view',sku);
       track('product_detail_view', { sku, context: 'mobile_card', seconds: 3 });
       track('mobile_card_impression', {
         sku,
@@ -2579,6 +2588,7 @@
   }
 
   async function openDetails(sku) {
+    promotions?.track?.('open',sku);
     const key = cleanSku(sku);
     detailsSku = key;
     const summary = bySku.get(key)?.item;
@@ -2921,7 +2931,7 @@
           }),
           h('div', { class: 'mcard-similar-row__body' },
             h('strong', {}, product.name || item.sku),
-            h('span', { class: 'mcard-similar-row__price' }, formatPrice(product.priceTwd)),
+            h('span', { class: 'mcard-similar-row__price' }, formatPrice(displayPrice(product))),
             h('p', {}, similarReasonV2(row)),
           ),
         );
@@ -4136,8 +4146,43 @@
       if (bootParams.get('arrival') !== catalog.arrival.day) showToast('已切換至最新一批款式');
       document.addEventListener('visibilitychange',()=>{if(!document.hidden && initialized) renderChrome();});
     }
+    if (campaign) await promotions?.ready;
     buildEngine();
     readStateFromUrl();
+    const activityToggle = $('cardPromotionToggle');
+    const originallySelectedSku = bootParams.get('card');
+    const updateToggle = () => {
+      if (!activityToggle || arrivalMode) return;
+      const href = new URL(location.href);
+      campaign ? href.searchParams.delete('promo') : href.searchParams.set('promo','all');
+      href.searchParams.delete('card');
+      activityToggle.hidden = !campaign && !promotions?.state()?.items.length;
+      activityToggle.textContent = campaign ? '取消活動篩選' : '只看活動款';
+      activityToggle.href = href.pathname + href.search;
+    };
+    updateToggle();
+    let refreshLater;
+    const updatePrices = () => {
+      clearTimeout(refreshLater);
+      if (animating || drag || imageDrag || isAnyDialogOpen() || isBoxEntry(currentSku)) {
+        refreshLater = setTimeout(updatePrices, 600);
+        return;
+      }
+      updateToggle();
+      const old = currentSku;
+      const index = cardImageIndex;
+      buildEngine();
+      invalidateHiddenIncoming();
+      resetTimeline({ initial: !old && !!originallySelectedSku });
+      renderState();
+      if (old && old===currentSku && index) {
+        cardImageIndex = clamp(index,0,cardImages.length-1);
+        loadNearbyPhotos(cardImageIndex);
+        resetImageTrack();
+      }
+    };
+    document.addEventListener('mellow:promotions', updatePrices);
+    $('cardMenuButton')?.addEventListener('click', updateToggle);
     populateSearchOptions();
     bindCardGestures();
     bindChrome();

@@ -1,8 +1,5 @@
 /* 獨立站購物車（純 localStorage，不用登入）。
-   只存 SKU、尺寸、甲型與數量；價格、名稱、圖片都由購物車頁用當次建置的商品資料重新對照，
-   避免舊價格留在瀏覽器裡。送出到超商登記頁時用
-   ?items=SKU|尺寸|數量|甲型,SKU|尺寸|數量|甲型 帶過去，
-   所以 shop.saas.cab 與 order.saas.cab 不同網域也能帶入。 */
+   只存 SKU、尺寸、甲型與數量。另存看過的活動金額供漲價時提示，價格一律依伺服器報價。 */
 (function () {
   const KEY = 'nail_shop_cart_v1';
   const MAX_QTY = 99;
@@ -44,6 +41,7 @@
     } catch {
       ok = false;
     }
+    if (ok) window.MellowPromotions?.rememberCart?.(items);
     renderBadge();
     document.dispatchEvent(new CustomEvent('nailcart:change'));
     return ok;
@@ -58,7 +56,9 @@
     const found = items.find((i) => i.sku === key && i.size === clean && i.shape === cleanSh);
     if (found) found.qty = Math.min(MAX_QTY, found.qty + cleanQty(qty));
     else items.push({ sku: key, size: clean, shape: cleanSh, qty: cleanQty(qty) });
-    return write(items);
+    const ok = write(items);
+    if (ok) window.MellowPromotions?.track?.('cart', key);
+    return ok;
   }
 
   function setQty(sku, qty, size = '', shape = '') {
