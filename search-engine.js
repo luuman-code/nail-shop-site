@@ -24,6 +24,7 @@
     ['认', '認'], ['项', '項'], ['筛', '篩'], ['选', '選'], ['经', '經'], ['链', '鏈'], ['钉', '釘'],
     ['调', '調'], ['镭', '鐳'], ['灵', '靈'], ['苹', '蘋'], ['铆', '鉚'], ['键', '鍵'], ['顶', '頂'],
     ['热', '熱'], ['闺', '閨'], ['肤', '膚'], ['币', '幣'], ['须', '須'], ['乐', '樂'], ['寻', '尋'],
+    ['罗','羅'], ['财','財'], ['阀','閥'], ['净','淨'], ['静','靜'], ['润','潤'], ['娇','嬌'], ['丝','絲'], ['缎','緞'], ['儿','兒'], ['盐','鹽'],
     ['臺', '台'], ['编', '編'], ['货', '貨'], ['购', '購'], ['状', '狀'], ['亲', '親'],
   ]);
 
@@ -258,6 +259,142 @@
 
   // V2 keeps free text separate from explicit controls. Compile once per phrase,
   // so restoring a link, counting a facet and searching the deck agree.
+  // Virtual styles are search vocabulary, not labels stored on merchandise.
+  // Each route requires ALL groups; within a group, ANY of the listed tags.
+  // Primary groups use the approved main colours. Boosts never qualify a style.
+  const soft = '裸粉|奶白|粉紅|蜜桃|奶茶|白色|粉紫';
+  const cool = '銀色|冰藍|灰藍|灰色|藍紫色|奶白|白色';
+  const dark = '黑色|酒紅|深海藍|紫色';
+  const bold = '哥德風|十字架|豹紋|鉚釘|火焰|卡通|小動物|兔子|小熊|貓爪';
+  const contrast = '黑色|酒紅|紅色|湖水藍|萊姆綠|藍色|綠色|黃色|橘紅|多色';
+  const loud = bold+'|鏈條|寶石|水鑽|蝴蝶結|華麗|混搭|多色|立體|亮片';
+  const styleRules = [
+    {label:'韓系', group:'清透日常', aliases:['韓風','韓式','韓國風','韓妞','韓國美甲','k-nails','韓國','韓系美甲'],
+      note:'柔和底色，搭配水光、漸層或細緻小飾品', avoid:bold+'|'+contrast+'|海洋風|格紋|混搭|華麗',
+      routes:[
+        {primary:soft+'|冰藍|灰藍', all:['果凍|透明|極光|貓眼|漸層|暈染','清新|氣質|甜美|優雅|純色']},
+        {primary:soft, all:['蝴蝶結|珍珠|愛心','法式|珠光|果凍|漸層','甜美|氣質|優雅']}
+      ], prefer:'果凍|漸層|極光|甜美|珍珠|貓眼|裸粉|粉紅'},
+    {label:'千金風', group:'精緻甜美', aliases:['千金','財閥千金','富家千金','財閥風','名媛風','大小姐風','富家女風'],
+      note:'氣質底色配珍珠、鑽飾或寶石', avoid:bold+'|甜酷|混搭|跳色',
+      routes:[{primary:soft+'|香檳色|銀色|冰藍|酒紅',all:['珍珠|水鑽|寶石','華麗|優雅|氣質','珍珠|寶石|蝴蝶結|法式|婚禮|華麗']}],
+      prefer:'珍珠|水鑽|寶石|華麗|蝴蝶結|優雅|婚禮'},
+    {label:'克羅心', group:'個性潮流', aliases:['克羅心風','克洛心','chrome hearts','chromehearts','chrome-hearts','十字銀飾風'],
+      note:'十字架搭配銀飾、金屬或暗黑細節', routes:[
+        {all:['十字架','銀色|金屬|鉚釘|鏈條|鏡面','個性|哥德風|甜酷|Y2K|金屬|鏈條']},
+        {all:['十字架','黑色','哥德風']}
+      ], prefer:'金屬|鉚釘|鏈條|銀色|鏡面|黑色'},
+    {label:'日系', group:'清透日常', aliases:['日系風','日式','日雜風'],
+      note:'清淡色調，手繪花卉或柔霧暈染', avoid:bold,
+      routes:[{primary:soft+'|灰藍|冰藍|紫色',all:['手繪|花朵|暈染','清新|甜美|氣質|優雅','花朵|暈染|珍珠|金箔']}],
+      prefer:'花朵|手繪|暈染|清新|金箔'},
+    {label:'白開水', group:'清透日常', aliases:['白開水風','涼白開','涼白開水','原生感','裸透','裸透感','偽素顏','素顏甲','清水甲','clean girl','cleangirl','肥皂甲','soap nails'],
+      note:'裸粉、柔白與水潤微光，少裝飾', avoid:loud+'|'+contrast+'|星星|格紋|字母|冰藍|花朵|斑點|點點|條紋|愛心|跳色|雪花|貓眼|暈染|金色|銀色|香檳色|細閃',
+      routes:[{primary:'裸粉|奶白|白色|蜜桃',all:['透明|果凍|亮面|珠光|極光','純色|氣質|清新|優雅|日常']}],
+      prefer:'透明|果凍|純色|清新|亮面'},
+    {label:'老錢風', group:'清透日常', aliases:['老錢','靜奢風','靜奢','低調奢華','old money','oldmoney'],
+      note:'經典單色或法式線條，低調少裝飾', avoid:loud+'|星星|花朵|格紋|愛心|斑點|跳色|冰藍|湖水藍',
+      routes:[{primary:soft+'|酒紅|棕色|黑色|紅色|灰色',all:['純色|法式|上班','氣質|優雅|上班|純色']}],
+      prefer:'純色|法式|優雅|酒紅|奶茶'},
+    {label:'芭蕾風', group:'精緻甜美', aliases:['芭蕾風格','芭蕾舞風','芭蕾少女','芭蕾公主','緞帶風','芭蕾感','balletcore','ballet core','coquette'],
+      note:'柔粉或奶白底配蝴蝶結，偏緞帶感', avoid:bold+'|黑色|甜酷',
+      routes:[{primary:soft,all:['蝴蝶結','珍珠|法式|珠光|漸層|果凍|甜美|優雅']}],prefer:'珍珠|奶白|粉紅|蝴蝶結|珠光'},
+    {label:'小香風', group:'精緻甜美', aliases:['小香','小香系','香奈兒風','名媛小香風','粗花呢風'],
+      note:'格紋或黑白撞色，配珍珠、蝴蝶結', avoid:bold+'|跳色|多色',
+      routes:[
+        {all:['格紋','蝴蝶結|珍珠|金色|水鑽','黑色|白色|奶白|裸粉|奶茶|粉紅']},
+        {all:['黑色','白色|奶白','蝴蝶結|珍珠','氣質|優雅|華麗']}
+      ],prefer:'格紋|珍珠|蝴蝶結|優雅'},
+    {label:'公主風', group:'精緻甜美', aliases:['公主系','公主感','公主款','甜公主','公主甲','公主'],
+      note:'粉嫩甜美底色配蝴蝶結、愛心或寶石',avoid:bold+'|甜酷|黑色|格紋|多色',
+      routes:[{primary:'粉紅|裸粉|粉紫|紫色|奶白|蜜桃',all:['甜美|華麗','蝴蝶結|愛心|寶石','水鑽|珍珠|立體|寶石']}],
+      prefer:'蝴蝶結|粉紅|愛心|珍珠|寶石|華麗'},
+    {label:'仙女風', group:'精緻甜美', aliases:['小仙女','仙女','仙氣','仙氣風','仙女系','夢幻風','精靈風'],
+      note:'淺色微光，配蝴蝶、花朵或星光',avoid:bold+'|甜酷|黑色|卡通|萊姆綠',
+      routes:[{primary:soft+'|冰藍|紫色|藍紫色',all:['蝴蝶|花朵|星星|雪花','極光|珠光|細閃|透明','漸層|極光|暈染|蝴蝶|珍珠|清新']}],
+      prefer:'極光|蝴蝶|珠光|漸層|冰藍'},
+    {label:'甜酷風', group:'個性潮流', aliases:['甜酷系','甜辣風','甜辣','酷甜','甜酷女孩','可甜可酷','甜酷感'],
+      note:'愛心、蝴蝶結或粉色，混搭黑銀與金屬',routes:[
+        {all:['甜酷','蝴蝶結|愛心|裸粉|粉紅|甜美|星星|可愛']},
+        {all:['蝴蝶結|愛心|粉紅','黑色|金屬|鉚釘|鏈條|十字架','個性|Y2K|銀色|哥德風']}
+      ],prefer:'甜酷|黑色|蝴蝶結|金屬|愛心|銀色'},
+    {label:'Y2K風', group:'個性潮流', aliases:['千禧風','千禧辣妹','千禧年','y2k辣妹','y2k風格','千禧感'],
+      note:'銀色亮面、跳色和星星等千禧元素',routes:[
+        {all:['Y2K']},
+        {all:['甜酷|個性|跳色','鏡面|銀色|金屬','星星|鉚釘|鏈條|愛心|火焰']}
+      ],prefer:'Y2K|銀色|鏡面|星星|跳色'},
+    {label:'暗黑風', group:'個性潮流', aliases:['暗黑','黑暗風','暗黑系','暗黑哥德','暗黑哥特','哥特','哥特風','goth','gothic','黑暗系'],
+      note:'深色主調，配十字、鏈條或哥德元素',routes:[
+        {primary:dark+'|灰色',all:['哥德風|十字架|鏈條|鉚釘|火焰','黑色|哥德風|個性|金屬']}
+      ],prefer:'哥德風|黑色|酒紅|十字架|鉚釘'},
+    {label:'辣妹風', group:'個性潮流', aliases:['辣妹','酷辣風','酷辣','辣妹款','歐美辣妹','美式辣妹','辣妹感'],
+      note:'高對比深色、豹紋或金屬鉚釘', routes:[
+        {all:['個性|甜酷|Y2K|哥德風','黑色|酒紅|紅色|銀色','豹紋|金屬|鏡面|鉚釘|火焰|鏈條']},
+        {all:['豹紋','棕色|黑色|酒紅|粉紅']}
+      ],prefer:'豹紋|鉚釘|火焰|黑色|金屬|甜酷'},
+    {label:'多巴胺', group:'個性潮流', aliases:['多巴胺風','多巴胺色','多巴胺色系','彩虹風','dopamine'],
+      note:'明亮跳色，至少兩個彩色元素', avoid:'哥德風|黑色|酒紅|棕色|灰色',
+      routes:[{all:['跳色|多色|混搭','黃色|奶油黃|綠色|萊姆綠|橘紅|紅色|粉紅|藍色','紫色|冰藍|蜜桃|湖水藍|粉紫|藍紫色|藍綠色']},
+        {all:['跳色|多色|混搭','黃色|奶油黃|綠色|萊姆綠|橘紅','紅色|粉紅|藍色']}],prefer:'跳色|多色|黃色|綠色|藍色|粉紅'},
+    {label:'清冷風', group:'光澤色調', aliases:['清冷','清冷感','清冷系','冷淡風','冷淡感','冷感風','冰美人'],
+      note:'灰藍、冰藍或銀灰，配冷調光澤',avoid:bold+'|卡通|紅色|粉紅|愛心|可愛',
+      routes:[{primary:'灰色|灰藍|冰藍|銀色|藍紫色',all:['貓眼|鏡面|金屬|極光|珠光|漸層|細閃','氣質|清新|優雅|純色|透明|霧面']}],
+      prefer:'灰藍|冰藍|灰色|鏡面|貓眼|極光'},
+    {label:'冰透感', group:'光澤色調', aliases:['冰透','冰透風','玻璃感','玻璃甲','玻璃美甲','果凍感','水光感','水光','水潤感','糖漿甲','冰塊甲','syrup nails'],
+      note:'果凍、透明質感或極光漸層',avoid:bold+'|黑色|酒紅',
+      routes:[{all:['果凍|透明','亮面|極光|漸層|珠光|清新|氣質|貓眼']},{primary:cool+'|裸粉',all:['極光','漸層|珠光|貓眼']}],
+      prefer:'透明|果凍|極光|亮面|冰藍'},
+    {label:'水光貓眼', group:'光澤色調', aliases:['冰透貓眼','玻璃珠貓眼','玻璃珠','玻璃貓眼','冰貓眼','水光貓眼甲'],
+      note:'貓眼磁光配水潤亮面或珠光',avoid:bold+'|卡通',
+      routes:[{all:['貓眼','亮面|透明|果凍|珠光|極光|漸層']}],prefer:'果凍|透明|極光|珠光|漸層|貓眼'},
+    {label:'美拉德風', group:'光澤色調', aliases:['美拉德色','美拉德色系','焦糖風','摩卡慕斯','摩卡慕斯風','焦糖棕','摩卡風','奶茶風','奶茶系','maillard'],
+      note:'棕色、奶茶與暖金色調的層次搭配',avoid:'哥德風|冰藍|藍色|卡通',
+      routes:[{all:['美拉德']},{primary:'棕色|奶茶|大地色|琥珀',all:['奶茶|棕色|琥珀','秋冬|復古|格紋|豹紋|金色|奶白|暈染|香檳色']}],
+      prefer:'美拉德|奶茶|棕色|琥珀|秋冬'},
+    {label:'糖霜感', group:'光澤色調', aliases:['糖霜','糖霜甲','糖霜甜甜圈','甜甜圈美甲','海莉甲','海莉美甲','glazed donut','glazed donut nails'],
+      note:'裸粉、奶茶或柔白底，覆一層珍珠光',avoid:loud+'|'+contrast+'|點點|愛心|星星|格紋|冰藍|花朵|貓眼|雪花',
+      routes:[{primary:'裸粉|奶茶|奶白|白色|蜜桃',all:['珠光|鏡面|極光']}],prefer:'珠光|極光|純色|鏡面'},
+    {label:'人魚姬', group:'光澤色調', aliases:['人魚風','人魚姬風','美人魚','人魚','人魚姬色','mermaidcore'],
+      note:'藍紫、冰透光澤配珍珠與海洋元素',avoid:bold+'|黑色',
+      routes:[{all:['貝殼|海星|海洋風','藍色|冰藍|珍珠|珠光|湖水藍|貝殼']},{primary:'冰藍|藍色|藍紫色|粉紫|紫色|湖水藍',all:['珍珠|極光|珠光','漸層|水滴|貝殼|暈染|極光']}],
+      prefer:'貝殼|海洋風|珍珠|極光|漸層|冰藍'}
+  ];
+  const styleWords = styleRules.flatMap(rule => [rule.label, ...rule.aliases].map(word => [normalizeText(word),rule]));
+  // Only upgrade plain keyword links. Explicit older tag and AI links keep their contract.
+  function isStyleLink(params) {
+    if (params.has('qv') || ['ai','primary','secondary','category','price','shape','sort','tag'].some(k=>params.has(k))) return false;
+    const text = normalizeText(params.get('q'));
+    return text && styleWords.some(([key]) => text.includes(key));
+  }
+
+  function styleMatcher(taxonomy) {
+    const ids = new Map([...taxonomy?.activeById.values() || []].map(tag => [tag.label,tag.id]));
+    const group = labels => labels ? labels.split('|').map(k=>ids.get(k)).filter(Boolean) : [];
+    const rules = new Map(styleRules.map(r=>[r.label,{
+      avoid:group(r.avoid), prefer:group(r.prefer),
+      routes:r.routes.map(row=>({primary:row.primary ? group(row.primary) : null, all:row.all.map(group)}))
+    }]));
+    // Membership is independent of prices, active campaigns and customer filters.
+    const cache = new WeakMap();
+    return (entry,label) => {
+      if (!entry.profileApproved) return 0;
+      let memo = cache.get(entry);
+      if (!memo) {
+        memo = {scores:new Map(),tags:new Set(entry.profileItems.map(i=>i.tagId))};
+        cache.set(entry,memo);
+      }
+      if (memo.scores.has(label)) return memo.scores.get(label);
+      const rule = rules.get(label);
+      const hit = id=>memo.tags.has(id);
+      const primary = id=>entry.primaryIds.has(id);
+      const qualifies = rule && !rule.avoid.some(hit) && rule.routes.some(row=>
+        (!row.primary || row.primary.some(primary)) && row.all.every(g=>g.some(hit)));
+      const score = qualifies ? rule.prefer.reduce((n,id)=>n+(primary(id)?3:hit(id)?2:0),1) : 0;
+      memo.scores.set(label,score);
+      return score;
+    };
+  }
+
   function createPhraseParser(taxonomy, products) {
     if (!taxonomy) return () => null;
     const words = new Map();
@@ -276,7 +413,7 @@
       for (const key of [tag.label, ...tag.aliases]) remember(key, { kind: 'tag', ids: [tag.id], term:normalizeText(tag.label) });
     }
     for (const [key, label] of Object.entries({
-      鑽: '水鑽', 鑽飾: '水鑽', 貼鑽: '水鑽', 帶鑽: '水鑽', 花花: '花朵', 花卉: '花朵',
+      鑽: '水鑽', 鑽石: '水鑽', 鑽飾: '水鑽', 貼鑽: '水鑽', 帶鑽: '水鑽', 花花: '花朵', 花卉: '花朵',
       圓點: '點點', 波卡圓點: '點點', 格子: '格紋', 磁吸: '貓眼', 貓眼膠: '貓眼',
       法式邊: '法式', 啞光: '霧面', 霧感: '霧面', 婚宴: '婚禮', 辦公: '上班',
       通勤款: '上班', 甜妹: '甜美', 裸膚: '裸色', 咖啡: '棕色', 粉紅色: '粉紅',
@@ -336,6 +473,9 @@
     for (const key of ['跟', '和', '與', '及', '以及', '也']) remember(key, { kind:'and' });
     for (const key of ['或','或是','或者','還是','or']) remember(key, { kind: 'or' });
     for (const key of ['不要','不想要','不喜歡','不含','不帶','排除','避免','沒有','無','去掉','不想','不需要','不加','不要有']) remember(key, { kind: 'not' });
+    for (const [word,rule] of styleWords) {
+      remember(word, {kind:'style',label:rule.label});
+    }
     const lookup = new Map();
     for (const token of [...words.values()].sort((a,b)=>b.key.length-a.key.length)) {
       if (!lookup.has(token.key[0])) lookup.set(token.key[0], []);
@@ -373,7 +513,7 @@
       lastPlan = plan;
       if (!full) return plan;
       if (names.has(full)) { plan.name = full; return plan; }
-      const source = String(raw).normalize('NFKC').replace(/[~～–—〜]/g, '-').replace(/[、/]/g, ' 或 ');
+      const source = String(raw).normalize('NFKC').replace(/#(?=[^\s\d#])/g, ' ').replace(/[~～–—〜]/g, '-').replace(/[、/]/g, ' 或 ');
       const currency = /(?:nt\s*\$|ntd|nt(?=\s*\d)|twd|新?[台臺]幣|\$)/gi;
       let text = normalizeText(source.replace(currency, ' '))
         .replace(/預算\s*(?:大概|大約|約|是|在)\s*(?=[\d一二兩三四五六七八九])/g, '預算');
@@ -869,7 +1009,9 @@
     // Never discard a parsed budget, shape or exclusion. All explicit controls
     // intersect with the typed conditions, including in similar suggestions.
     const parsePhrase = createPhraseParser(taxonomy, products);
+    const styleScore = styleMatcher(taxonomy);
     const tokenHit = (entry, token) => {
+      if (token.kind === 'style') return styleScore(entry,token.label) > 0;
       if (token.kind === 'size') return entry.sizes.includes(token.size);
       if (token.kind === 'shape') return token.ids.some(id => entry.shapeIds.includes(id));
       if (token.kind === 'tag') {
@@ -889,7 +1031,8 @@
     const relevance = (entry, plan) => plan.groups.reduce((total, group) => {
       const weight = group.some(t => entry.normalName.includes(t.key)) ? 4
         : group.some(t => t.kind === 'tag' && t.ids.some(id => entry.primaryIds.has(id))) ? 2 : 0;
-      return total + weight;
+      const style = group.reduce((n,t)=>t.kind === 'style' ? Math.max(n,styleScore(entry,t.label)) : n,0);
+      return total + weight + style;
     }, 0);
 
     const isExcludedV2 = (entry, query) => {
@@ -1192,11 +1335,12 @@
         return !!query && entries.some(entry => matchesNormalizedV2(entry, query));
       },
       parsePhrase,
+      stylePresets: styleRules.map(({label,group,note})=>({label,group,note})),
       searchV2,
       findSimilarV2,
       sortEntries,
     };
   }
 
-  global.MellowSearchEngine = { createEngine, normalizeText, toSimplified, extractPrice };
+  global.MellowSearchEngine = { createEngine, normalizeText, toSimplified, extractPrice, isStyleLink, styleRules };
 })(globalThis);

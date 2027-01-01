@@ -5,9 +5,123 @@
   const sizeOrder = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL'];
   const catalogSizes = new WeakMap();
 
+  // Presets are ordinary query terms. Keep typed budgets, exclusions and
+  // sizes in place when switching from one shorthand to another.
+  const shortcutBindings = new WeakMap();
+  function bindStyles(host, input, engine) {
+    const presets = engine.stylePresets;
+    const shortcuts = [];
+    let current;
+    const make = (tag, text, cls) => {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      if (cls) node.className = cls;
+      return node;
+    };
+    function replace(label, toggle = false) {
+      const {active, raw} = current;
+      if (!active) return (label+' '+raw).trim();
+      // Do not reconstruct prices from display strings or change an OR group.
+      const comparable = raw.normalize('NFKC').toLowerCase().split('').map(ch =>
+        engine.normalizeText(ch) || ch).join('');
+      const i = comparable.indexOf(active.key);
+      if (i < 0) return (label+' '+raw).trim();
+      const value = toggle && label === active.label ? '' : label;
+      return (raw.normalize('NFKC').slice(0,i) + ' ' + value + ' ' +
+        raw.normalize('NFKC').slice(i+active.key.length)).trim().replace(/\s+/g,' ');
+    }
+    function apply(label) {
+      const value = replace(label,true);
+      if (value.length > 80) return;
+      input.value = value;
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+    }
+    const trigger = make('button','更多風格','style-more');
+    trigger.type = 'button';
+    trigger.setAttribute('aria-haspopup','dialog');
+    const dialog = make('dialog',null,'style-sheet');
+    dialog.setAttribute('aria-label','依風格找款');
+    const bar = make('div',null,'style-sheet-bar');
+    const close = make('button','關閉');
+    close.type = 'button';
+    close.onclick = () => dialog.close();
+    bar.append(make('h2','依風格找款'),close);
+    const content = make('div',null,'style-options');
+    dialog.append(bar,content);
+    document.body.append(dialog);
+    dialog.addEventListener('click',e=>{ if (e.target===dialog) dialog.close(); });
+    dialog.addEventListener('close',()=>document.documentElement.classList.remove('style-sheet-open'));
+    trigger.onclick = () => {
+      const {entries,query,active} = current;
+      const groups = new Map();
+      for (const preset of presets) {
+        const text = replace(preset.label);
+        const results = text.length <= 80 ? engine.searchV2(entries,{...query,text}) : [];
+        const on = active?.label===preset.label;
+        const row = make('button',null,'style-choice');
+        row.type = 'button';
+        row.disabled = !results.length && !on;
+        row.dataset.style = preset.label;
+        row.setAttribute('aria-pressed',String(on));
+        const title = make('strong',preset.label);
+        title.append(make('span',on ? '移除' : results.length+' 款'));
+        const box = make('span');
+        box.append(title,make('small',preset.note));
+        const item = results[0]?.item;
+        const src = item?.card?.cover || item?.image;
+        if (src) {
+          const img = make('img');
+          img.alt=''; img.loading='lazy'; img.decoding='async'; img.width=54; img.height=54;
+          img.src=src;
+          row.append(img);
+        }
+        row.append(box);
+        row.onclick = () => {dialog.close();apply(preset.label)};
+        if (!groups.has(preset.group)) {
+          const section = make('section');
+          section.append(make('h3',preset.group));
+          groups.set(preset.group,section);
+        }
+        groups.get(preset.group).append(row);
+      }
+      const note = make('p', '依外觀搭配標籤，款數會隨篩選條件更新。');
+      content.replaceChildren(note,...groups.values());
+      document.documentElement.classList.add('style-sheet-open');
+      dialog.showModal();
+      content.scrollTop=0;
+    };
+    for (const {label,note} of presets.slice(0,3)) {
+      const b = make('button',label,'style-quick');
+      b.type='button';
+      b.dataset.style=label;
+      b.title=note;
+      b.onclick=()=>apply(label);
+      shortcuts.push(b);
+    }
+    host.replaceChildren(...shortcuts,trigger);
+    host.hidden=false;
+    return (query,entries,plan) => {
+      const styles = plan?.groups.filter(g=>g.some(t=>t.kind==='style')) || [];
+      const active = styles.length===1 && styles[0].length===1 && !plan.exclude.some(t=>t.kind==='style' && t.label===styles[0][0].label)
+        ? styles[0][0] : null;
+      current = {query,entries,active,raw:query.text || ''};
+      for (const b of shortcuts) {
+        b.disabled=replace(b.dataset.style,true).length>80;
+        b.setAttribute('aria-pressed',String(active?.label===b.dataset.style));
+      }
+      trigger.classList.toggle('has-style',!!active && !shortcuts.some(b=>b.dataset.style===active.label));
+    };
+  }
+
   function paint(box, input, engine, query, entries, count) {
     if (!box || !input) return;
     const plan = query.text ? engine.parsePhrase(query.text) : null;
+    const isList = box.id==='shopSuggestions';
+    const styles = document.getElementById(isList?'shopStyles':'cardStyles');
+    if (styles && engine.stylePresets) {
+      if (!shortcutBindings.has(styles)) shortcutBindings.set(styles,bindStyles(styles,input,engine));
+      shortcutBindings.get(styles)(query,entries,plan);
+    }
     const parts = plan?.labels || [];
     const nodes = [];
     const change = (text) => {
@@ -69,6 +183,26 @@
         });
         nodes.push(select);
       }
+    }
+    const sizeField = document.getElementById(isList ? 'shopSizeField' : 'cardSizeField');
+    if (sizeField) {
+      const index = nodes.findIndex(n=>n.tagName==='SELECT');
+      sizeField.querySelector('select')?.remove();
+      sizeField.hidden=index<0;
+      if (index>=0) {
+        const select = nodes.splice(index,1)[0];
+        select.options[0].textContent='不限';
+        select.id = isList ? 'shopSize' : 'cardSize';
+        sizeField.append(select);
+      }
+    }
+    const terms = isList && document.getElementById('searchTerms');
+    if (terms) {
+      const chips = nodes.filter(b=>b.tagName==='BUTTON' && !b.dataset.sample);
+      terms.replaceChildren(...chips);
+      terms.hidden = !chips.length;
+      terms.classList.toggle('is-recovery',!count);
+      for (const chip of chips) nodes.splice(nodes.indexOf(chip),1);
     }
     box.classList.toggle('is-recovery', count === 0);
     box.replaceChildren(...nodes);

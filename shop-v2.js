@@ -9,7 +9,7 @@
   // back to the first result on a later return from the product page.
   const landOnResults = location.hash === '#shopResults';
   const legacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
-  const isV2 =
+  const isV2 = window.MellowSearchEngine?.isStyleLink?.(params) ||
     params.get('qv') === '2' ||
     (params.get('qv') !== '1' && !legacyKeys.some((key) => params.has(key)));
   if (!isV2) return;
@@ -306,6 +306,7 @@
           : '';
     }
     if (ai.help) {
+      ai.help.closest('.shop-assist').classList.toggle('show-notice',Boolean(aiNotice || aiLoading || aiQuota?.allowed===false));
       if (aiNotice) ai.help.textContent = aiNotice;
       else if (aiLoading) ai.help.textContent = 'AI 正在理解你的描述…';
       else if (!engaged) ai.help.textContent = 'AI 搜尋只在正式商店提供。';
@@ -857,7 +858,9 @@
       }
     }
     const phrase = state.query.text && engine.parsePhrase(state.query.text);
-    if (phrase && phrase.labels.length <= 1 && !phrase.approximate &&
+    if (phrase && !(phrase.groups.length===1 && phrase.groups[0].length===1 &&
+        engine.stylePresets.slice(0,3).some(r=>r.label===phrase.groups[0][0].label) &&
+        phrase.labels.length===1) && phrase.labels.length <= 1 && !phrase.approximate &&
         !phrase.exclude.length && !phrase.sort.startsWith('price-')) {
       nodes.push(chip(`關鍵字：${state.query.text}`, () => {
         state.query.text = '';
@@ -1276,6 +1279,7 @@
     renderPager(strict.length, totalPages);
     renderExtras(strict);
     syncUrl();
+    paintToolbar(strict.length);
     window.MellowPrefetch?.schedule?.();
   }
 
@@ -1295,7 +1299,89 @@
     track('filter_clear', {});
   }
 
+  // The search toolbar and the collapsed panel share the existing V2 state.
+  // Rendering the result list must not reset the user's choice of panel.
+  const toggleFilters = document.getElementById('filterToggle');
+  const filters = document.getElementById('filterOptions');
+  const finishFilters = document.getElementById('filterDone');
+  const menu = document.getElementById('campaignPicker');
+  const promoList = document.getElementById('prShop');
+  function expandFilters(open) {
+    filters.hidden = !open;
+    toggleFilters.setAttribute('aria-expanded',String(open));
+    menu.open=false;
+  }
+  function campaignLinks() {
+    // The promotion offer list can be older than the current q/q2 and price filters.
+    for (const a of promoList.querySelectorAll('a')) {
+      const promo = new URL(a.href).searchParams.get('promo');
+      const url = new URL(location.href);
+      url.searchParams.delete('page');
+      if (promo) url.searchParams.set('promo',promo);
+      else url.searchParams.delete('promo');
+      url.hash = 'shopResults';
+      a.href = url.href;
+    }
+  }
+  function showCampaigns() {
+    menu.hidden = promoList.hidden;
+    const selected = promos?.selected();
+    menu.classList.toggle('is-current',!!selected);
+    const row = document.getElementById('campaignActive');
+    const current = promoList.querySelector('a[aria-current=page]');
+    const first = promoList.querySelector('a');
+    const status = promoList.querySelector('span');
+    row.hidden = !selected;
+    if (selected) {
+      campaignLinks();
+      const reset = first?.cloneNode(true);
+      if (reset) {
+        reset.textContent = '全部款式';
+        reset.removeAttribute('aria-current');
+      }
+      row.replaceChildren(el('span',{text:status?.textContent || current?.textContent || '活動選款'}));
+      if (reset) row.append(reset);
+    }
+  }
+  function bindToolbar() {
+    toggleFilters.hidden=false;
+    finishFilters.hidden=false;
+    toggleFilters.addEventListener('click',()=>expandFilters(filters.hidden));
+    finishFilters.addEventListener('click',()=>{
+      expandFilters(false);
+      toggleFilters.focus({preventScroll:true});
+      document.getElementById('shopResults').scrollIntoView({block:'start',behavior:'instant'});
+    });
+    document.addEventListener('keydown',e=>{
+      if (e.key!=='Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
+      if (menu.open) {
+        menu.open=false;
+        menu.querySelector('summary').focus();
+      } else if (!filters.hidden && filters.contains(e.target)) {
+        expandFilters(false);
+        toggleFilters.focus();
+      }
+    });
+    document.addEventListener('click',e=>{if (menu.open&&!menu.contains(e.target)) menu.open=false;});
+    menu.addEventListener('toggle',()=>{if(menu.open)campaignLinks()});
+    new MutationObserver(showCampaigns).observe(promoList,{childList:true,attributes:true,attributeFilter:['hidden']});
+    showCampaigns();
+  }
+  function paintToolbar(total) {
+    const {hard,facets,exclude} = state.query;
+    const n = Object.values(facets).concat(Object.values(exclude)).reduce((v,f)=>v+f.tags.length,0)
+      + Number(hard.shapeIds.length>0) + Number(!!priceRange(state.query)) + hard.categoryIds.length;
+    const badge = document.getElementById('filterNumber');
+    badge.hidden=!n;
+    badge.textContent=String(n);
+    finishFilters.textContent=total ? '查看 '+total+' 款' : '收起篩選';
+    campaignLinks();
+    const reset = document.querySelector('#campaignActive a');
+    if (reset && promoList.querySelector('a')) reset.href=promoList.querySelector('a').href;
+  }
+
   function bindEvents() {
+    bindToolbar();
     extras?.addEventListener('click', (event) => {
       const card = event.target.closest('[data-similar-sku]');
       if (card) track('similar_click', { sku: card.dataset.similarSku, contractVersion: 2 });
@@ -1311,7 +1397,8 @@
       input.search.blur();
       const target = lastResultCount ? grid : shopEmpty;
       target?.focus({ preventScroll: true });
-      const hints = document.getElementById('shopSuggestions');
+      expandFilters(false);
+      const hints = document.getElementById('searchTerms');
       const start = lastResultCount ? document.getElementById('shopCount')?.closest('.shop-result-row') : hints && !hints.hidden ? hints : target;
       (start || target)?.scrollIntoView({block:'start',behavior:'instant'});
       if (q && !looksLikePii(q)) track('search_commit', { query:q, results:lastResultCount });

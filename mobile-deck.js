@@ -61,7 +61,7 @@
   const bootParams = new URLSearchParams(location.search);
   const arrivalMode = /^\d{4}-\d{2}-\d{2}$/.test(bootParams.get('arrival')) && !!catalog.arrival?.day;
   const bootLegacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
-  const isV2 = arrivalMode ||
+  const isV2 = arrivalMode || window.MellowSearchEngine?.isStyleLink?.(bootParams) ||
     bootParams.get('qv') === '2' ||
     (bootParams.get('qv') !== '1' && !bootLegacyKeys.some((key) => bootParams.has(key)));
   const V2_FACETS = ['color', 'style', 'motif', 'technique', 'finish', 'occasion'];

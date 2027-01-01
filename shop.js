@@ -5,10 +5,13 @@
   // qv=2（以及沒有舊查詢參數的新連結）交給 shop-v2.js；舊連結保留 V1 語意。
   const bootParams = new URLSearchParams(location.search);
   const legacyKeys = ['q', 'category', 'shape', 'price', 'sort', 'primary', 'secondary', 'tag', 'ai'];
-  const bootV2 =
+  const bootV2 = window.MellowSearchEngine?.isStyleLink?.(bootParams) ||
     bootParams.get('qv') === '2' ||
     (bootParams.get('qv') !== '1' && !legacyKeys.some((key) => bootParams.has(key)));
   if (bootV2) return;
+  document.getElementById('filterOptions').hidden = false;
+  const picker = document.getElementById('campaignPicker');
+  if (picker) picker.replaceWith(document.getElementById('prShop'));
   document.getElementById('shopSubmit')?.remove();
   document.getElementById('shopSuggestions')?.remove();
   document.getElementById('shopCategory').closest('label').hidden = false;
