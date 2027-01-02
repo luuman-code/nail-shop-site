@@ -158,7 +158,7 @@
     return data;
   }
 
-  async function quote(items, channel, signal, retry = true) {
+  async function quote(items, channel, signal, retry = true, pickup = {}) {
     await window.MellowEngagement?.ready;
     const current = await refresh();
     if (!current) throw unavailable();
@@ -167,13 +167,13 @@
       const { body } = await request('/api/public/checkout-quote', {
         method: 'POST', credentials: 'include', cache: 'no-store', signal,
         headers: { 'Content-Type':'application/json', 'X-Warehouse':'1' },
-        body: JSON.stringify({ channel, lines, catalogVersion, manifestVersion: current.version }),
+        body: JSON.stringify({ ...pickup, channel, lines, catalogVersion, manifestVersion: current.version }),
       });
       return checkedQuote(body.quote || body, lines, channel);
     } catch (e) {
       if (e.status === 409 && retry && !signal?.aborted) {
         await refresh(true);
-        return quote(items, channel, signal, false);
+        return quote(items, channel, signal, false, pickup);
       }
       throw e;
     }
