@@ -6,7 +6,7 @@
   const S2T = new Map([
     ['红', '紅'], ['蓝', '藍'], ['绿', '綠'], ['银', '銀'], ['猫', '貓'], ['钻', '鑽'], ['宝', '寶'],
     ['贝', '貝'], ['壳', '殼'], ['气', '氣'], ['质', '質'], ['细', '細'], ['闪', '閃'], ['渐', '漸'],
-    ['层', '層'], ['点', '點'], ['条', '條'], ['纹', '紋'], ['结', '結'], ['爱', '愛'], ['动', '動'],
+    ['层', '層'], ['点', '點'], ['条', '條'], ['纹', '紋'], ['结', '結'], ['爱', '愛'], ['动', '動'], ['宠','寵'],
     ['约', '約'], ['会', '會'], ['节', '節'], ['庆', '慶'], ['华', '華'], ['复', '復'], ['优', '優'],
     ['丽', '麗'], ['适', '適'], ['这', '這'], ['个', '個'], ['吗', '嗎'], ['没', '沒'], ['风', '風'],
     ['类', '類'], ['颜', '顏'], ['圣', '聖'], ['诞', '誕'], ['长', '長'], ['宽', '寬'], ['轻', '輕'],
@@ -354,11 +354,39 @@
     {label:'糖霜感', group:'光澤色調', aliases:['糖霜','糖霜甲','糖霜甜甜圈','甜甜圈美甲','海莉甲','海莉美甲','glazed donut','glazed donut nails'],
       note:'裸粉、奶茶或柔白底，覆一層珍珠光',avoid:loud+'|'+contrast+'|點點|愛心|星星|格紋|冰藍|花朵|貓眼|雪花',
       routes:[{primary:'裸粉|奶茶|奶白|白色|蜜桃',all:['珠光|鏡面|極光']}],prefer:'珠光|極光|純色|鏡面'},
+    {label:'萌系小動物',group:'精緻甜美',aliases:['萌系動物','萌寵風','小動物風','萌寵美甲','動物萌系'],note:'小熊、兔子或貓爪，搭配手繪與立體小物',
+      routes:[{all:['小動物|小熊|兔子|貓爪','可愛|卡通|甜美|手繪|立體']}],avoid:'哥德風|鉚釘|火焰',prefer:'小動物|兔子|小熊|貓爪|可愛|手繪'},
+    {label:'波點混搭',group:'個性潮流',aliases:['波點混搭風','撞色波點','彩色波點','圓點混搭','混搭波點'],note:'圓點搭配多色、跳色或混搭設計',
+      routes:[{all:['點點','多色|混搭|跳色','甜美|可愛|日常|清新|手繪']}],avoid:'十字架|哥德風|聖誕樹|小動物|兔子|小熊|貓爪|花朵|格紋|豹紋',prefer:'點點|跳色|多色|混搭|手繪'},
+    {label:'星光細閃',group:'光澤色調',aliases:['星光細閃風','星芒細閃','星點微光','微閃星光','細閃星星'],note:'星星搭配細閃或珠光，整體輕盈',
+      routes:[{all:['星星','細閃|珠光','日常|甜美|氣質|清新|優雅']}],avoid:'哥德風|十字架|卡通|小動物|小熊|兔子|貓爪|花朵|聖誕樹|豹紋|格紋|多色|混搭|跳色|立體',prefer:'星星|細閃|珠光|氣質'},
     {label:'人魚姬', group:'光澤色調', aliases:['人魚風','人魚姬風','美人魚','人魚','人魚姬色','mermaidcore'],
       note:'藍紫、冰透光澤配珍珠與海洋元素',avoid:bold+'|黑色',
       routes:[{all:['貝殼|海星|海洋風','藍色|冰藍|珍珠|珠光|湖水藍|貝殼']},{primary:'冰藍|藍色|藍紫色|粉紫|紫色|湖水藍',all:['珍珠|極光|珠光','漸層|水滴|貝殼|暈染|極光']}],
       prefer:'貝殼|海洋風|珍珠|極光|漸層|冰藍'}
   ];
+  // Only approved additions from this environment. A rejected proposal never reaches the browser.
+  for (const rule of global.MellowStylePatch?.rules || []) {
+    styleRules.push({...rule, aliases:[...rule.aliases]});
+  }
+  for (const {target,label} of global.MellowStylePatch?.aliases || []) {
+    const destination = styleRules.find(rule => rule.label === target);
+    if (destination && !destination.aliases.includes(label)) destination.aliases.push(label);
+  }
+  function matchingRoute(rule,hit,primary) {
+    if (!rule || rule.avoid.some(hit)) return null;
+    return rule.routes.find(row => (!row.primary || row.primary.some(primary)) && row.all.every(g=>g.some(hit)));
+  }
+  function explainStyles(primaryLabels,allLabels,rules=styleRules) {
+    const p=new Set(primaryLabels), t=new Set([...allLabels,...p]);
+    const split=words=>words ? words.split('|') : [];
+    return rules.flatMap(r=>{
+      const row=matchingRoute({avoid:split(r.avoid), routes:r.routes.map(a=>({
+        primary:a.primary ? split(a.primary) : null, all:a.all.map(split)
+      }))}, v=>t.has(v), v=>p.has(v));
+      return row ? [{label:r.label, evidence:[...new Set([...(row.primary||[]).filter(v=>p.has(v)), ...row.all.flat().filter(v=>t.has(v))])]}] : [];
+    });
+  }
   const styleWords = styleRules.flatMap(rule => [rule.label, ...rule.aliases].map(word => [normalizeText(word),rule]));
   // Only upgrade plain keyword links. Explicit older tag and AI links keep their contract.
   function isStyleLink(params) {
@@ -387,8 +415,7 @@
       const rule = rules.get(label);
       const hit = id=>memo.tags.has(id);
       const primary = id=>entry.primaryIds.has(id);
-      const qualifies = rule && !rule.avoid.some(hit) && rule.routes.some(row=>
-        (!row.primary || row.primary.some(primary)) && row.all.every(g=>g.some(hit)));
+      const qualifies = matchingRoute(rule,hit,primary);
       const score = qualifies ? rule.prefer.reduce((n,id)=>n+(primary(id)?3:hit(id)?2:0),1) : 0;
       memo.scores.set(label,score);
       return score;
@@ -1029,7 +1056,7 @@
       return plan.groups.every(group => group.some(token => tokenHit(entry, token)));
     };
     const relevance = (entry, plan) => plan.groups.reduce((total, group) => {
-      const weight = group.some(t => entry.normalName.includes(t.key)) ? 4
+      const weight = group.some(t => entry.normalName.includes(t.kind==='style'?normalizeText(t.label):t.key)) ? 4
         : group.some(t => t.kind === 'tag' && t.ids.some(id => entry.primaryIds.has(id))) ? 2 : 0;
       const style = group.reduce((n,t)=>t.kind === 'style' ? Math.max(n,styleScore(entry,t.label)) : n,0);
       return total + weight + style;
@@ -1335,6 +1362,7 @@
         return !!query && entries.some(entry => matchesNormalizedV2(entry, query));
       },
       parsePhrase,
+      styleLabels(entry) {return styleRules.filter(r=>styleScore(entry,r.label)>0).map(r=>r.label);},
       stylePresets: styleRules.map(({label,group,note})=>({label,group,note})),
       searchV2,
       findSimilarV2,
@@ -1342,5 +1370,5 @@
     };
   }
 
-  global.MellowSearchEngine = { createEngine, normalizeText, toSimplified, extractPrice, isStyleLink, styleRules };
+  global.MellowSearchEngine = { createEngine, normalizeText, toSimplified, extractPrice, isStyleLink, styleRules, explainStyles };
 })(globalThis);

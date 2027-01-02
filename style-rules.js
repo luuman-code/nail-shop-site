@@ -1,0 +1,1 @@
+window.MellowStylePatch={"rules":[],"aliases":[]};
